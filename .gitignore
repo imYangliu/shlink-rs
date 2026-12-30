@@ -1,0 +1,21 @@
+# Rust
+/target
+
+# Frontend
+/web/node_modules
+/web/dist/.vite
+/web/.vite
+
+# Local env & data
+.env
+.env.local
+/data/*.sqlite
+/data/*.sqlite-*
+/data/geoip/
+/data/logs/
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,39 @@
+[package]
+name = "shlink-e2e"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+hmac.workspace = true
+http-body-util.workspace = true
+jsonwebtoken.workspace = true
+lapin.workspace = true
+maxminddb.workspace = true
+redis.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shlink-core.workspace = true
+shlink-db.workspace = true
+shlink-integrations.workspace = true
+shlink-rest.workspace = true
+sqlx.workspace = true
+tar.workspace = true
+tokio.workspace = true
+tower.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+shlink-cli.workspace = true

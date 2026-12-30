@@ -1,0 +1,83 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/shlink-core",
+    "crates/shlink-db",
+    "crates/shlink-integrations",
+    "crates/shlink-rest",
+    "crates/shlink-cli",
+    "crates/shlink-server",
+    "crates/shlink-e2e",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/imYangliu/shlink-rs"
+description = "A Rust reimplementation of Shlink, the self-hosted URL shortener, with 100% Shlink REST API compatibility and an embedded Web UI"
+
+[workspace.dependencies]
+shlink-core = { path = "crates/shlink-core" }
+shlink-db = { path = "crates/shlink-db" }
+shlink-integrations = { path = "crates/shlink-integrations" }
+shlink-rest = { path = "crates/shlink-rest" }
+shlink-cli = { path = "crates/shlink-cli" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["macros", "query"] }
+bb8 = "0.9"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+comfy-table = "7"
+csv = "1"
+dialoguer = "0.11"
+dotenvy = "0.15"
+flate2 = "1"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+html-escape = "0.2"
+http-body-util = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+ipnet = "2"
+jsonwebtoken = "9"
+lapin = "2"
+maxminddb = "0.24"
+mime_guess = "2"
+nanoid = "0.4"
+qrcode = "0.14"
+rand = "0.8"
+redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rust-embed = { version = "8", features = ["mime-guess"] }
+sea-query = { version = "0.32", features = ["backend-sqlite", "backend-postgres", "backend-mysql", "with-chrono", "with-uuid", "with-json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "mysql", "chrono", "uuid"] }
+tar = "0.4"
+thiserror = "2"
+tiberius = { version = "0.12", default-features = false, features = ["tokio", "tokio-util", "rustls", "chrono", "tds73"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip", "set-header"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+url = { version = "2", features = ["serde"] }
+urlencoding = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
