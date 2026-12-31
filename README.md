@@ -7,6 +7,24 @@ A Rust reimplementation of [Shlink](https://github.com/shlinkio/shlink) featurin
 - **All 5 Shlink database engines**: SQLite, PostgreSQL, MySQL, MariaDB (via `sqlx`), and MSSQL (via `tiberius` + `bb8`)
 - **Single-binary CLI + HTTP server** (`shlink-rs`)
 
+## Performance vs Official PHP Shlink
+
+Measured head-to-head on the same **2 vCPU (`AMD EPYC-Genoa`) / 2 GiB RAM / Linux 6.12** host comparing `shlinkio/shlink:stable` (`v5.2.1`, RoadRunner default config) vs `shlink-rs` (`v0.1.0`, `--release`), using `oha` (2s warm-up + 10s run, 100% expected HTTP status codes, `AUTO_RESOLVE_TITLES=false`). See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology, percentiles, and caveats.
+
+| Benchmark | Official Shlink v5.2.1 (PHP) | Shlink-RS v0.1.0 (Rust) | Difference |
+| :--- | ---: | ---: | ---: |
+| **Cold Boot (PostgreSQL 16)** | 2,107 ms | **94 ms** | **22.4× faster** |
+| **Idle Memory (PostgreSQL 16)** | 108.5 MiB | **2.17 MiB** | **50× less RAM** |
+| **Peak Load Memory (PostgreSQL 16)** | 141.5 MiB | **8.98 MiB** | **15.8× less RAM** |
+| **Docker Image Size** | 464 MB | **179 MB** (`38 MB` binary) | **2.6× smaller** |
+| `GET /{code}` (302, PG16, tracking ON, c=64) | 42.1 req/s (p99 2,515 ms) | **370.8 req/s (p99 259 ms)** | **8.8× RPS** · 9.7× lower p99 |
+| `GET /{code}` (302, PG16, `DISABLE_TRACKING=true`, c=64) | 51.3 req/s (p99 1,877 ms) | **1,013.5 req/s (p99 105 ms)** | **19.8× RPS** · 17.9× lower p99 |
+| `GET /rest/v3/short-urls` (PG16, 100 rows, c=32) | 26.8 req/s (p99 2,272 ms) | **649.9 req/s (p99 93 ms)** | **24.2× RPS** · 24.4× lower p99 |
+| `POST /rest/v3/short-urls` (PG16, c=16) | 45.7 req/s (p99 722 ms) | **1,071.9 req/s (p99 38 ms)** | **23.5× RPS** · 18.9× lower p99 |
+| `GET /rest/health` (PG16, c=64) | 84.9 req/s (p99 1,079 ms) | **5,701.9 req/s (p99 22 ms)** | **67.2× RPS** · 48.7× lower p99 |
+| `GET /{code}` (302, SQLite, `DISABLE_TRACKING=true`, c=64) | 315.1 req/s (p99 585 ms) | **2,632.1 req/s (p99 54 ms)** | **8.4× RPS** · 10.9× lower p99 |
+| `GET /rest/v3/short-urls` (SQLite, 100 rows, c=32) | 145.8 req/s (p99 694 ms) | **1,097.9 req/s (p99 62 ms)** | **7.5× RPS** · 11.2× lower p99 |
+
 ## Workspace Layout
 
 - `crates/shlink-core` — Domain models, configuration, short-code generation, redirect rules, GeoLite2, QR codes
