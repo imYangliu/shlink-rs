@@ -1,5 +1,7 @@
 # Benchmarks: Shlink-RS vs Official PHP Shlink
 
+**English** | [简体中文](./BENCHMARKS.zh-CN.md)
+
 This document reports reproducible, head-to-head benchmarks comparing **Shlink-RS v0.1.0** against the official **Shlink v5.2.1** Docker image (`shlinkio/shlink:stable`, running RoadRunner).
 
 ## Test Environment & Methodology

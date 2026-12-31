@@ -1,0 +1,232 @@
+name: Release (Linux x64 & ARM64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Git tag to build and attach release assets to (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  resolve-tag:
+    name: Resolve Release Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.value }}
+    steps:
+      - id: tag
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-web:
+    name: Build Embedded Web UI
+    needs: resolve-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build web/dist
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux ${{ matrix.arch }}
+    needs: [resolve-tag, build-web]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            docker_arch: amd64
+            runner: ubuntu-latest
+          - arch: aarch64
+            docker_arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: rust:bookworm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.tag }}
+
+      - name: Download built Web UI
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Cache Cargo registry & build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry/index
+            /usr/local/cargo/registry/cache
+            /usr/local/cargo/git/db
+            target
+          key: release-${{ matrix.arch }}-bookworm-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-${{ matrix.arch }}-bookworm-
+
+      - name: Build release binary
+        run: |
+          cargo build --release --locked --bin shlink-rs
+          strip target/release/shlink-rs
+          ls -lh target/release/shlink-rs
+
+      - name: Package release archive
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p dist/pkg
+          cp target/release/shlink-rs dist/pkg/shlink-rs
+          cp LICENSE README.md .env.example dist/pkg/
+          [[ -f README.zh-CN.md ]] && cp README.zh-CN.md dist/pkg/ || true
+          tar -C dist/pkg -czf "dist/shlink-rs-${TAG}-linux-${ARCH}.tar.gz" .
+          (cd dist && sha256sum "shlink-rs-${TAG}-linux-${ARCH}.tar.gz" > "shlink-rs-${TAG}-linux-${ARCH}.tar.gz.sha256")
+          ls -lh dist/
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            dist/shlink-rs-*.tar.gz
+            dist/shlink-rs-*.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Upload raw binary for Docker packaging
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-${{ matrix.docker_arch }}
+          path: target/release/shlink-rs
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release Assets
+    needs: [resolve-tag, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-linux-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "${{ github.repository }}" --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+
+  publish-docker:
+    name: Publish Multi-Arch Docker Image (amd64 + arm64)
+    needs: [resolve-tag, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download amd64 binary
+        uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-amd64
+          path: docker-ctx/binaries/amd64
+
+      - name: Download arm64 binary
+        uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-arm64
+          path: docker-ctx/binaries/arm64
+
+      - name: Prepare multi-arch release Dockerfile
+        run: |
+          chmod +x docker-ctx/binaries/amd64/shlink-rs docker-ctx/binaries/arm64/shlink-rs
+          cat > docker-ctx/Dockerfile <<'EOF'
+          FROM debian:bookworm-slim
+          ARG TARGETARCH
+          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+              && rm -rf /var/lib/apt/lists/* \
+              && useradd --create-home --shell /usr/sbin/nologin shlink
+          WORKDIR /home/shlink
+          COPY binaries/${TARGETARCH}/shlink-rs /usr/local/bin/shlink-rs
+          RUN mkdir -p /home/shlink/data && chown -R shlink:shlink /home/shlink
+          USER shlink
+          EXPOSE 8080
+          ENV HOST=0.0.0.0 PORT=8080
+          ENTRYPOINT ["/usr/local/bin/shlink-rs"]
+          CMD ["serve"]
+          EOF
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=${{ needs.resolve-tag.outputs.tag }}
+            type=raw,value=latest
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: docker-ctx
+          file: docker-ctx/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

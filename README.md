@@ -1,15 +1,17 @@
 # Shlink-RS
 
+**English** | [简体中文](./README.zh-CN.md)
+
 A Rust reimplementation of [Shlink](https://github.com/shlinkio/shlink) featuring:
 
 - **Shlink REST API v1/v2/v3** targeting the official `shlink-web-client`
 - **Embedded lightweight Admin Web UI** (`web/`, bundled into the single binary at `/admin`)
 - **All 5 Shlink database engines**: SQLite, PostgreSQL, MySQL, MariaDB (via `sqlx`), and MSSQL (via `tiberius` + `bb8`)
-- **Single-binary CLI + HTTP server** (`shlink-rs`)
+- **Single-binary CLI + HTTP server** (`shlink-rs`) with prebuilt Linux `x86_64` and `aarch64` (ARM64) releases
 
 ## Performance vs Official PHP Shlink
 
-Measured head-to-head on the same **2 vCPU (`AMD EPYC-Genoa`) / 2 GiB RAM / Linux 6.12** host comparing `shlinkio/shlink:stable` (`v5.2.1`, RoadRunner default config) vs `shlink-rs` (`v0.1.0`, `--release`), using `oha` (2s warm-up + 10s run, 100% expected HTTP status codes, `AUTO_RESOLVE_TITLES=false`). See [BENCHMARKS.md](./BENCHMARKS.md) for full methodology, percentiles, and caveats.
+Measured head-to-head on the same **2 vCPU (`AMD EPYC-Genoa`) / 2 GiB RAM / Linux 6.12** host comparing `shlinkio/shlink:stable` (`v5.2.1`, RoadRunner default config) vs `shlink-rs` (`v0.1.0`, `--release`), using `oha` (2s warm-up + 10s run, 100% expected HTTP status codes, `AUTO_RESOLVE_TITLES=false`). See [BENCHMARKS.md](./BENCHMARKS.md) ([简体中文](./BENCHMARKS.zh-CN.md)) for full methodology, percentiles, and caveats.
 
 | Benchmark | Official Shlink v5.2.1 (PHP) | Shlink-RS v0.1.0 (Rust) | Difference |
 | :--- | ---: | ---: | ---: |
@@ -24,6 +26,37 @@ Measured head-to-head on the same **2 vCPU (`AMD EPYC-Genoa`) / 2 GiB RAM / Linu
 | `GET /rest/health` (PG16, c=64) | 84.9 req/s (p99 1,079 ms) | **5,701.9 req/s (p99 22 ms)** | **67.2× RPS** · 48.7× lower p99 |
 | `GET /{code}` (302, SQLite, `DISABLE_TRACKING=true`, c=64) | 315.1 req/s (p99 585 ms) | **2,632.1 req/s (p99 54 ms)** | **8.4× RPS** · 10.9× lower p99 |
 | `GET /rest/v3/short-urls` (SQLite, 100 rows, c=32) | 145.8 req/s (p99 694 ms) | **1,097.9 req/s (p99 62 ms)** | **7.5× RPS** · 11.2× lower p99 |
+
+## Quick Start (Prebuilt Linux Releases / Docker)
+
+### Prebuilt Linux Binaries (`x86_64` & `aarch64`)
+
+Download the archive for your architecture from [GitHub Releases](https://github.com/imYangliu/shlink-rs/releases):
+
+- `shlink-rs-<version>-linux-x86_64.tar.gz` (x64 / amd64, glibc 2.36+)
+- `shlink-rs-<version>-linux-aarch64.tar.gz` (ARM64 / aarch64, glibc 2.36+)
+
+```bash
+tar -xzf shlink-rs-v0.1.0-linux-x86_64.tar.gz
+./shlink-rs db:migrate
+./shlink-rs api-key:generate
+./shlink-rs serve
+```
+
+### Multi-arch Docker (`linux/amd64` & `linux/arm64`)
+
+```bash
+docker run -d --name shlink-rs \
+  -p 8080:8080 \
+  -e DEFAULT_DOMAIN=localhost:8080 \
+  -e IS_HTTPS_ENABLED=false \
+  -e INITIAL_API_KEY=your-secret-api-key \
+  ghcr.io/imyangliu/shlink-rs:latest
+```
+
+Then visit:
+- Health check: `http://127.0.0.1:8080/rest/health`
+- Embedded Admin UI: `http://127.0.0.1:8080/admin`
 
 ## Workspace Layout
 
@@ -47,10 +80,6 @@ cargo test --workspace
 cargo run --bin shlink-rs -- serve
 ```
 
-Then visit:
-- Health check: `http://127.0.0.1:8080/rest/health`
-- Embedded Admin UI: `http://127.0.0.1:8080/admin`
-
 ## Remote Dev Machine Testing (All 5 Databases + Integrations)
 
 On a remote Linux machine with Docker + Rust installed:
@@ -59,7 +88,7 @@ On a remote Linux machine with Docker + Rust installed:
 REMOTE_HOST=<your-ssh-alias> REMOTE_DIR=~/shlink-rs ./scripts/sync-and-test.sh
 ```
 
-The sync script copies build inputs and the built UI. It leaves remote-only files in place and excludes local environment files. Use a dedicated test directory. On the Docker host, the equivalent test command after bootstrap is
+The sync script copies build inputs and the built UI. It leaves remote-only files in place and excludes local environment files. Use a dedicated test directory. On the Docker host, the equivalent test command after bootstrap is:
 
 ```bash
 SHLINK_E2E_ALL_DBS=1 SHLINK_TEST_DB_HOST=127.0.0.1 \
@@ -70,7 +99,7 @@ The matrix uses the Compose ports unless overridden by `SHLINK_TEST_POSTGRES_URL
 
 Run `cargo build --bin shlink-rs` followed by `node scripts/admin-browser.cjs` with the Playwright Node package and Chromium available to test the embedded React login, session, redirect-rule error, QR, and logout flows. This starts a loopback server with a temporary in-memory database.
 
-## Upgrade and operational notes
+## Upgrade and Operational Notes
 
 - Rotate previously seeded keys. Startup migration redacts historical key names that exactly match their own credential hash. It cannot revoke leaked copies. Remove `INITIAL_API_KEY` after provisioning. The admin UI clears its legacy saved credentials and keeps profiles in memory until logout or reload.
 - Migration `0003_import_visits` stores a fingerprint for each newly imported visit. Older imports lack checkpoints. Replaying pre-upgrade exports can duplicate historical data. Preserve a backup and compare import totals before switching over. Imports require dated visits.
