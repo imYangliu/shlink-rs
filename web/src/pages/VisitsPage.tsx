@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useTransition } from 'react';
 import type {
   OrphanVisit,
   OrphanVisitType,
@@ -25,10 +25,21 @@ function isOrphanVisit(v: Visit | OrphanVisit): v is OrphanVisit {
   return 'type' in v;
 }
 
+function extractPathLabel(rawUrl: string | null | undefined): string {
+  if (!rawUrl) return '/';
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.pathname || '/';
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function VisitsPage() {
   const { client } = useAuth();
   const { query, navigate } = useRouter();
   const { notify } = useToast();
+  const [, startTransition] = useTransition();
 
   const qShortCode = query.get('shortCode') ?? '';
   const qTag = query.get('tag') ?? '';
@@ -159,12 +170,18 @@ export function VisitsPage() {
   const pageStats = useMemo(() => {
     let bots = 0;
     const countries = new Map<string, number>();
+    const paths = new Map<string, number>();
     for (const v of visits) {
       if (v.potentialBot) bots += 1;
       const country = v.visitLocation?.countryName || v.visitLocation?.countryCode || 'Unknown';
       countries.set(country, (countries.get(country) ?? 0) + 1);
+      const pathLabel = extractPathLabel(v.visitedUrl);
+      paths.set(pathLabel, (paths.get(pathLabel) ?? 0) + 1);
     }
     const topCountries = Array.from(countries.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4);
+    const topPaths = Array.from(paths.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 4);
     return {
@@ -172,12 +189,15 @@ export function VisitsPage() {
       bots,
       humans: visits.length - bots,
       topCountries,
+      topPaths,
     };
   }, [visits]);
 
   const switchScope = (next: VisitScope) => {
-    setPage(1);
-    setScope(next);
+    startTransition(() => {
+      setPage(1);
+      setScope(next);
+    });
     if (next === 'orphan') {
       navigate('/visits?tab=orphan', { replace: true });
     } else if (next === 'non-orphan') {
@@ -217,9 +237,9 @@ export function VisitsPage() {
     <div className="stack-lg">
       <div className="page-head">
         <div>
-          <h1>Visits Analytics</h1>
+          <h1>Visits</h1>
           <p className="muted-text text-sm">
-            Explore non-orphan, orphan, short URL, tag, and domain visit logs with bot &amp; date
+            Explore non-orphan, orphan, short URL, tag, and domain traffic with bot &amp; date
             filtering.
           </p>
         </div>
@@ -230,7 +250,7 @@ export function VisitsPage() {
               className="btn btn-danger btn-sm"
               onClick={() => setConfirmClearOpen(true)}
             >
-              <TrashIcon />
+              <TrashIcon width={14} height={14} />
               <span>{scope === 'orphan' ? 'Delete Orphan Visits' : 'Delete URL Visits'}</span>
             </button>
           )}
@@ -240,7 +260,7 @@ export function VisitsPage() {
             onClick={() => void loadVisits()}
             disabled={loading}
           >
-            <RefreshIcon />
+            <RefreshIcon width={14} height={14} />
             <span>Refresh</span>
           </button>
         </div>
@@ -249,7 +269,7 @@ export function VisitsPage() {
       <div className="tab-bar" role="tablist" aria-label="Visit scopes">
         {(
           [
-            { id: 'non-orphan', label: 'Non-Orphan Visits' },
+            { id: 'non-orphan', label: 'Non-Orphan' },
             { id: 'orphan', label: 'Orphan Visits' },
             { id: 'short-url', label: 'By Short URL' },
             { id: 'tag', label: 'By Tag' },
@@ -352,7 +372,8 @@ export function VisitsPage() {
             <label htmlFor="v-start">Start Date</label>
             <input
               id="v-start"
-              type="datetime-local" step="1"
+              type="datetime-local"
+              step="1"
               className="input input-sm"
               value={startDate}
               onChange={(e) => {
@@ -366,7 +387,8 @@ export function VisitsPage() {
             <label htmlFor="v-end">End Date</label>
             <input
               id="v-end"
-              type="datetime-local" step="1"
+              type="datetime-local"
+              step="1"
               className="input input-sm"
               value={endDate}
               onChange={(e) => {
@@ -404,7 +426,7 @@ export function VisitsPage() {
                 setExcludeBots(e.target.checked);
               }}
             />
-            <span>Exclude potential bots (excludeBots=true)</span>
+            <span>Exclude potential bots</span>
           </label>
           {(startDate || endDate || domainInput || orphanType || excludeBots) && (
             <button
@@ -427,25 +449,38 @@ export function VisitsPage() {
 
       {visits.length > 0 && (
         <section className="card">
-          <div className="visits-summary-strip">
+          <div className="visits-summary-grid">
             <div>
-              <span className="muted-text text-xs">Total Matching</span>
-              <div className="font-semibold">
+              <div className="muted-text text-xs">Total Matching</div>
+              <div className="summary-metric-val">
                 {formatNumber(pagination?.totalItems ?? visits.length)}
               </div>
             </div>
             <div>
-              <span className="muted-text text-xs">Page Split (Human / Bots)</span>
-              <div className="font-semibold">
-                {pageStats.humans} human · {pageStats.bots} bots
+              <div className="muted-text text-xs">Page Split</div>
+              <div className="summary-metric-val">
+                {pageStats.humans}h · {pageStats.bots}b
               </div>
             </div>
-            <div className="top-countries">
-              <span className="muted-text text-xs">Top Locations (Current Page)</span>
+            <div>
+              <div className="muted-text text-xs">Top Locations (Page)</div>
               <div className="tag-list mt-1">
                 {pageStats.topCountries.map(([name, count]) => (
-                  <span key={name} className="tag-chip">
+                  <span key={name} className="tag-chip tabular">
                     {name}: {count}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div>
+              <div className="muted-text text-xs">Top Paths (Page)</div>
+              <div className="tag-list mt-1">
+                {pageStats.topPaths.map(([p, count]) => (
+                  <span key={p} className="tag-chip mono tabular" title={p}>
+                    <span className="truncate" style={{ maxWidth: 160 }}>
+                      {p}
+                    </span>
+                    : {count}
                   </span>
                 ))}
               </div>
@@ -456,10 +491,10 @@ export function VisitsPage() {
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <section className="card">
+      <section className="card card-flush">
         {visits.length === 0 ? (
           <div className="empty-state-box">
-            <p className="muted-text">
+            <p className="muted-text text-sm">
               {loading
                 ? 'Loading visits...'
                 : scope === 'short-url' && !shortCodeInput.trim()
@@ -474,7 +509,7 @@ export function VisitsPage() {
         ) : (
           <>
             <div className="table-wrap">
-              <table className="table">
+              <table className="table table-dense">
                 <thead>
                   <tr>
                     <th>Date</th>
@@ -504,15 +539,19 @@ export function VisitsPage() {
                         )}
                       </td>
                       <td className="text-xs">
-                        {v.visitLocation
-                          ? [
-                              v.visitLocation.cityName,
-                              v.visitLocation.regionName,
-                              v.visitLocation.countryCode,
-                            ]
-                              .filter(Boolean)
-                              .join(', ') || v.visitLocation.countryName || 'Located'
-                          : <span className="muted-text">Unlocated</span>}
+                        {v.visitLocation ? (
+                          [
+                            v.visitLocation.cityName,
+                            v.visitLocation.regionName,
+                            v.visitLocation.countryCode,
+                          ]
+                            .filter(Boolean)
+                            .join(', ') ||
+                          v.visitLocation.countryName ||
+                          'Located'
+                        ) : (
+                          <span className="muted-text">Unlocated</span>
+                        )}
                       </td>
                       <td className="text-xs url-cell">
                         <div className="truncate" title={v.referer ?? ''}>
@@ -521,7 +560,7 @@ export function VisitsPage() {
                       </td>
                       <td className="text-xs url-cell">
                         <div className="ua-cell">
-                          {v.potentialBot && <span className="badge badge-warn">Bot</span>}
+                          {v.potentialBot && <span className="badge badge-neutral">Bot</span>}
                           <span className="truncate" title={v.userAgent ?? ''}>
                             {v.userAgent || '—'}
                           </span>
@@ -540,7 +579,9 @@ export function VisitsPage() {
       <Modal
         open={confirmClearOpen}
         onClose={() => setConfirmClearOpen(false)}
-        title={scope === 'orphan' ? 'Delete All Orphan Visits' : `Delete Visits · ${shortCodeInput}`}
+        title={
+          scope === 'orphan' ? 'Delete All Orphan Visits' : `Delete Visits · ${shortCodeInput}`
+        }
         footer={
           <>
             <button

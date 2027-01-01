@@ -227,6 +227,7 @@ pub struct ServerConfig {
     pub is_https_enabled: bool,
     pub base_path: String,
     pub embedded_web_ui_enabled: bool,
+    pub web_ui_dir: Option<String>,
     pub timezone: String,
     pub logs_format: LogsFormat,
     pub trusted_proxies: Vec<String>,
@@ -500,6 +501,7 @@ pub struct AppConfig {
     pub is_https_enabled: bool,
     pub base_path: String,
     pub embedded_web_ui_enabled: bool,
+    pub web_ui_dir: Option<String>,
     pub default_short_codes_length: usize,
     pub redirect_status_code: u16,
     pub redirect_cache_lifetime: u64,
@@ -541,7 +543,12 @@ impl AppConfig {
         let is_https_enabled = resolve_bool(&lookup, "IS_HTTPS_ENABLED", false);
         let base_path =
             resolve_raw(&lookup, "BASE_PATH").map(|p| normalize_base_path(&p)).unwrap_or_default();
-        let embedded_web_ui_enabled = resolve_bool(&lookup, "EMBEDDED_WEB_UI_ENABLED", true);
+        let web_ui_dir = resolve_str(&lookup, "WEB_UI_DIR");
+        let embedded_web_ui_enabled = resolve_bool_aliases(
+            &lookup,
+            &["WEB_UI_ENABLED", "EMBEDDED_WEB_UI_ENABLED"],
+            web_ui_dir.is_some(),
+        );
         let timezone = resolve_str(&lookup, "TIMEZONE").unwrap_or_else(|| "UTC".to_string());
         let logs_format = resolve_str(&lookup, "LOGS_FORMAT")
             .map(|s| LogsFormat::from_str_lossy(&s))
@@ -775,6 +782,7 @@ impl AppConfig {
             is_https_enabled,
             base_path: base_path.clone(),
             embedded_web_ui_enabled,
+            web_ui_dir: web_ui_dir.clone(),
             timezone,
             logs_format,
             trusted_proxies,
@@ -816,6 +824,7 @@ impl AppConfig {
             is_https_enabled,
             base_path,
             embedded_web_ui_enabled,
+            web_ui_dir,
             default_short_codes_length,
             redirect_status_code: redirect_status.as_u16(),
             redirect_cache_lifetime,
@@ -1102,5 +1111,46 @@ mod tests {
         assert_eq!(cfg.cors.allow_origin, CorsAllowOrigin::AuthorityWhitelist);
         assert_eq!(cfg.redirect.cache_visibility, RedirectCacheVisibility::Public);
         assert_eq!(cfg.url_shortener.extra_path_mode, ExtraPathMode::Append);
+    }
+
+    #[test]
+    fn web_ui_is_disabled_by_default_and_respects_dir_and_aliases() {
+        let default_cfg = AppConfig::from_env_with(map_lookup(vec![])).unwrap();
+        assert!(!default_cfg.embedded_web_ui_enabled);
+        assert!(!default_cfg.server.embedded_web_ui_enabled);
+        assert_eq!(default_cfg.web_ui_dir, None);
+        assert_eq!(default_cfg.server.web_ui_dir, None);
+
+        let dir_cfg =
+            AppConfig::from_env_with(map_lookup(vec![("WEB_UI_DIR", "/srv/shlink-web")])).unwrap();
+        assert!(dir_cfg.embedded_web_ui_enabled);
+        assert!(dir_cfg.server.embedded_web_ui_enabled);
+        assert_eq!(dir_cfg.web_ui_dir.as_deref(), Some("/srv/shlink-web"));
+        assert_eq!(dir_cfg.server.web_ui_dir.as_deref(), Some("/srv/shlink-web"));
+
+        let dir_disabled_cfg = AppConfig::from_env_with(map_lookup(vec![
+            ("WEB_UI_DIR", "/srv/shlink-web"),
+            ("WEB_UI_ENABLED", "false"),
+        ]))
+        .unwrap();
+        assert!(!dir_disabled_cfg.embedded_web_ui_enabled);
+        assert!(!dir_disabled_cfg.server.embedded_web_ui_enabled);
+        assert_eq!(dir_disabled_cfg.web_ui_dir.as_deref(), Some("/srv/shlink-web"));
+
+        let web_enabled_cfg =
+            AppConfig::from_env_with(map_lookup(vec![("WEB_UI_ENABLED", "true")])).unwrap();
+        assert!(web_enabled_cfg.embedded_web_ui_enabled);
+
+        let legacy_enabled_cfg =
+            AppConfig::from_env_with(map_lookup(vec![("EMBEDDED_WEB_UI_ENABLED", "true")]))
+                .unwrap();
+        assert!(legacy_enabled_cfg.embedded_web_ui_enabled);
+
+        let precedence_cfg = AppConfig::from_env_with(map_lookup(vec![
+            ("WEB_UI_ENABLED", "false"),
+            ("EMBEDDED_WEB_UI_ENABLED", "true"),
+        ]))
+        .unwrap();
+        assert!(!precedence_cfg.embedded_web_ui_enabled);
     }
 }

@@ -19,7 +19,10 @@ services:
       PORT: "8080"
       DEFAULT_DOMAIN: ${SHLINK_DOMAIN:?Set SHLINK_DOMAIN (e.g. s.example.com)}
       IS_HTTPS_ENABLED: ${IS_HTTPS_ENABLED:-true}
-      EMBEDDED_WEB_UI_ENABLED: ${EMBEDDED_WEB_UI_ENABLED:-true}
+      # Web UI is decoupled and disabled by default so /admin is not exposed on the public short-link domain.
+      # To serve the standalone shlink-rs-web bundle from disk, mount it below and set WEB_UI_DIR:
+      # WEB_UI_DIR: /home/shlink/web
+      # WEB_UI_ENABLED: "true"
       # Production SQLite (WAL + NORMAL sync + 16 MiB cache + 128 MiB mmap + auto-checkpoint on shutdown)
       DB_DRIVER: sqlite
       DB_NAME: /home/shlink/data/shlink.sqlite
@@ -36,6 +39,8 @@ services:
       # INITIAL_API_KEY: ${INITIAL_API_KEY:-}
     volumes:
       - ./data:/home/shlink/data
+      # Optional: mount extracted shlink-rs-web release archive when using WEB_UI_DIR
+      # - ./web:/home/shlink/web:ro
     stop_grace_period: 35s
     healthcheck:
       test: ["CMD", "/usr/local/bin/shlink-rs", "db:ping"]

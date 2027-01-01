@@ -1,6 +1,7 @@
 #![allow(clippy::too_many_lines)]
 
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use axum::Router;
 use axum::body::Body;
@@ -22,6 +23,27 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+fn ensure_test_web_ui_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let workspace_dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist");
+        if workspace_dist.join("index.html").is_file() {
+            return workspace_dist;
+        }
+        let dir = std::env::temp_dir().join(format!("shlink_rest_ui_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("assets")).expect("create fixture web ui dir");
+        std::fs::write(
+            dir.join("index.html"),
+            r#"<!doctype html><html><head><title>Shlink-RS Admin</title><script type="module" src="./assets/app.js"></script><link rel="stylesheet" href="./assets/app.css"></head><body><div id="root"></div></body></html>"#,
+        )
+        .expect("write fixture index.html");
+        std::fs::write(dir.join("assets/app.js"), "console.log('shlink-rs');").expect("write js");
+        std::fs::write(dir.join("assets/app.css"), "body{}").expect("write css");
+        dir
+    })
+    .clone()
+}
+
 fn test_config() -> AppConfig {
     let mut cfg = AppConfig::from_env_with(|_| None).expect("default config");
     cfg.db = DbConfig {
@@ -39,7 +61,11 @@ fn test_config() -> AppConfig {
     cfg.url_shortener.default_domain = "localhost:8080".to_string();
     cfg.server.default_domain = "localhost:8080".to_string();
     cfg.url_shortener.auto_resolve_titles = false;
+    let ui_dir = ensure_test_web_ui_dir().to_string_lossy().to_string();
     cfg.embedded_web_ui_enabled = true;
+    cfg.server.embedded_web_ui_enabled = true;
+    cfg.web_ui_dir = Some(ui_dir.clone());
+    cfg.server.web_ui_dir = Some(ui_dir);
     cfg
 }
 
@@ -1109,6 +1135,110 @@ async fn base_path_cors_and_admin_embedded_ui() {
     assert!(asset_ct.contains("javascript"), "asset_ct={asset_ct}");
 
     let _ = (HeaderName::from_static("x-test"), HeaderValue::from_static("1"));
+}
+
+#[tokio::test]
+async fn web_ui_decoupled_by_default_and_web_ui_dir_serves_safely() {
+    // 1. Default config leaves Web UI disabled
+    let mut default_cfg = AppConfig::from_env_with(|_| None).expect("default config");
+    assert!(!default_cfg.embedded_web_ui_enabled);
+    assert!(default_cfg.web_ui_dir.is_none());
+    default_cfg.db = DbConfig {
+        driver: DbDriver::Sqlite,
+        host: String::new(),
+        port: None,
+        user: String::new(),
+        password: String::new(),
+        name: ":memory:".to_string(),
+        unix_socket: None,
+        use_encryption: false,
+        tls_ca: None,
+    };
+    let db_default = DatabasePool::connect(&default_cfg.db).await.unwrap();
+    db_default.migrate(None).await.unwrap();
+    let app_default = build_router(AppState::new(Arc::new(default_cfg), db_default));
+    for path in ["/admin", "/admin/"] {
+        let resp = app_default
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "default {path} must be 404");
+    }
+
+    // 2. External WEB_UI_DIR serves assets, injects <base>, and blocks traversal / dotfiles
+    let temp = std::env::temp_dir().join(format!("shlink_ui_dir_test_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(temp.join("assets")).unwrap();
+    std::fs::write(
+        temp.join("index.html"),
+        "<!doctype html><html><head><title>Shlink-RS Admin</title></head><body><div id=\"root\"></div></body></html>",
+    )
+    .unwrap();
+    std::fs::write(temp.join("assets/main.js"), "export const ok = true;").unwrap();
+    std::fs::write(temp.join(".env"), "SECRET=1").unwrap();
+    std::fs::write(temp.parent().unwrap().join("outside_secret.txt"), "nope").unwrap();
+
+    let mut cfg = test_config();
+    let dir_str = temp.to_string_lossy().to_string();
+    cfg.web_ui_dir = Some(dir_str.clone());
+    cfg.server.web_ui_dir = Some(dir_str);
+    let db = setup_db().await;
+    let app = build_router(AppState::new(Arc::new(cfg), db));
+
+    for route in ["/admin", "/admin/", "/admin/short-urls"] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(route).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "route={route}");
+        let html = String::from_utf8(body_bytes(resp).await).unwrap();
+        assert!(html.contains("<base href=\"/admin/\" />"));
+    }
+
+    let js_resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/admin/assets/main.js").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(js_resp.status(), StatusCode::OK);
+    let ct = js_resp.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap();
+    assert!(ct.contains("javascript"), "ct={ct}");
+
+    for blocked in [
+        "/admin/..%2Foutside_secret.txt",
+        "/admin/.env",
+        "/admin/assets/missing.js",
+        "/admin/missing.css",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(blocked).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "blocked={blocked}");
+    }
+
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+#[cfg(feature = "embedded-ui")]
+#[tokio::test]
+async fn embedded_ui_feature_serves_bundled_assets_when_enabled() {
+    let mut cfg = test_config();
+    cfg.web_ui_dir = None;
+    cfg.server.web_ui_dir = None;
+    cfg.embedded_web_ui_enabled = true;
+    cfg.server.embedded_web_ui_enabled = true;
+    let db = setup_db().await;
+    let app = build_router(AppState::new(Arc::new(cfg), db));
+
+    let resp =
+        app.oneshot(Request::builder().uri("/admin/").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = String::from_utf8(body_bytes(resp).await).unwrap();
+    assert!(html.contains("<base href=\"/admin/\" />"));
+    assert!(html.contains("Shlink-RS Admin"));
 }
 
 #[tokio::test]

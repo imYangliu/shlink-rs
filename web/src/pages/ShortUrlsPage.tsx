@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+} from 'react';
 import type { Pagination, ShortUrl, ShortUrlOrderField } from '../api/types';
-import { CreateEditShortUrlModal } from '../components/CreateEditShortUrlModal';
 import {
   ChartIcon,
   CopyIcon,
@@ -10,21 +17,34 @@ import {
   QrIcon,
   RefreshIcon,
   RulesIcon,
+  SearchIcon,
   TrashIcon,
 } from '../components/Icons';
 import { Modal } from '../components/Modal';
 import { PaginationBar } from '../components/PaginationBar';
-import { QrCodeModal } from '../components/QrCodeModal';
-import { RedirectRulesModal } from '../components/RedirectRulesModal';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 import { useRouter } from '../router';
 import { copyToClipboard, formatApiError, formatDateTime, formatNumber } from '../utils/format';
 
+const CreateEditShortUrlModal = lazy(() =>
+  import('../components/CreateEditShortUrlModal').then((m) => ({
+    default: m.CreateEditShortUrlModal,
+  })),
+);
+const QrCodeModal = lazy(() =>
+  import('../components/QrCodeModal').then((m) => ({ default: m.QrCodeModal })),
+);
+const RedirectRulesModal = lazy(() =>
+  import('../components/RedirectRulesModal').then((m) => ({ default: m.RedirectRulesModal })),
+);
+
 export function ShortUrlsPage() {
   const { client } = useAuth();
   const { query, navigate } = useRouter();
   const { notify } = useToast();
+  const [, startTransition] = useTransition();
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const initialTag = query.get('tag') ?? '';
   const initialDomain = query.get('domain') ?? '';
@@ -57,6 +77,22 @@ export function ShortUrlsPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Focus search on `/` shortcut (instant, no animation)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   // Sync tag/domain when URL query changes
   useEffect(() => {
     const qTag = query.get('tag');
@@ -69,22 +105,22 @@ export function ShortUrlsPage() {
   // Debounce search
   useEffect(() => {
     const id = window.setTimeout(() => {
-      setPage(1);
-      setSearchTerm(searchInput.trim());
-    }, 280);
+      startTransition(() => {
+        setPage(1);
+        setSearchTerm(searchInput.trim());
+      });
+    }, 260);
     return () => window.clearTimeout(id);
   }, [searchInput]);
 
   useEffect(() => {
     if (!client) return;
-    client
-      .listDomains()
-      .then((res) => setAvailableDomains(res.domains.data.map((d) => d.domain)))
-      .catch(() => {});
-    client
-      .listTagsStats({ itemsPerPage: -1, orderBy: 'tag-ASC' })
-      .then((res) => setAvailableTags(res.tags.data.map((t) => t.tag)))
-      .catch(() => {});
+    Promise.all([
+      client.listDomains().then((res) => setAvailableDomains(res.domains.data.map((d) => d.domain))),
+      client
+        .listTagsStats({ itemsPerPage: -1, orderBy: 'tag-ASC' })
+        .then((res) => setAvailableTags(res.tags.data.map((t) => t.tag))),
+    ]).catch(() => {});
   }, [client]);
 
   const loadShortUrls = useCallback(async () => {
@@ -128,10 +164,12 @@ export function ShortUrlsPage() {
   }, [loadShortUrls]);
 
   const toggleFilterTag = (tag: string) => {
-    setPage(1);
-    setSelectedTags((prev) =>
-      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag],
-    );
+    startTransition(() => {
+      setPage(1);
+      setSelectedTags((prev) =>
+        prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag],
+      );
+    });
   };
 
   const confirmDelete = async () => {
@@ -168,7 +206,7 @@ export function ShortUrlsPage() {
             onClick={() => void loadShortUrls()}
             disabled={loading}
           >
-            <RefreshIcon />
+            <RefreshIcon width={14} height={14} />
             <span>Refresh</span>
           </button>
           <button
@@ -179,7 +217,7 @@ export function ShortUrlsPage() {
               setCreateOpen(true);
             }}
           >
-            <PlusIcon />
+            <PlusIcon width={14} height={14} />
             <span>Create Short URL</span>
           </button>
         </div>
@@ -189,14 +227,19 @@ export function ShortUrlsPage() {
         <div className="filter-grid">
           <div className="field">
             <label htmlFor="su-search">Search</label>
-            <input
-              id="su-search"
-              type="search"
-              className="input input-sm"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search shortCode, longUrl, title, tag..."
-            />
+            <div className="search-wrap">
+              <SearchIcon className="search-icon" />
+              <input
+                ref={searchRef}
+                id="su-search"
+                type="search"
+                className="input input-sm"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="shortCode, URL, title, tag..."
+              />
+              {!searchInput && <span className="kbd-hint">/</span>}
+            </div>
           </div>
 
           <div className="field">
@@ -206,8 +249,11 @@ export function ShortUrlsPage() {
               className="input input-sm"
               value={domainFilter}
               onChange={(e) => {
-                setPage(1);
-                setDomainFilter(e.target.value);
+                const value = e.target.value;
+                startTransition(() => {
+                  setPage(1);
+                  setDomainFilter(value);
+                });
               }}
             >
               <option value="">All domains</option>
@@ -227,8 +273,11 @@ export function ShortUrlsPage() {
               className="input input-sm"
               value={orderBy}
               onChange={(e) => {
-                setPage(1);
-                setOrderBy(e.target.value as ShortUrlOrderField);
+                const value = e.target.value as ShortUrlOrderField;
+                startTransition(() => {
+                  setPage(1);
+                  setOrderBy(value);
+                });
               }}
             >
               <option value="dateCreated-DESC">Newest first</option>
@@ -297,7 +346,7 @@ export function ShortUrlsPage() {
                 <button
                   key={t}
                   type="button"
-                  className="tag-chip clickable"
+                  className="tag-chip tag-chip-active clickable"
                   onClick={() => toggleFilterTag(t)}
                   title="Click to remove tag filter"
                 >
@@ -329,7 +378,7 @@ export function ShortUrlsPage() {
 
         {availableTags.length > 0 && (
           <div className="tag-filter-strip mt-3">
-            <span className="text-xs muted-text">Filter by tag:</span>
+            <span className="text-xs muted-text">Tags:</span>
             {availableTags.slice(0, 18).map((tag) => {
               const active = selectedTags.includes(tag);
               return (
@@ -349,10 +398,10 @@ export function ShortUrlsPage() {
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <section className="card">
+      <section className="card card-flush">
         {items.length === 0 ? (
           <div className="empty-state-box">
-            <p className="muted-text">
+            <p className="muted-text text-sm">
               {loading ? 'Loading short URLs...' : 'No short URLs match your current filters.'}
             </p>
             {!loading && (
@@ -364,7 +413,7 @@ export function ShortUrlsPage() {
                   setCreateOpen(true);
                 }}
               >
-                <PlusIcon />
+                <PlusIcon width={14} height={14} />
                 <span>Create Short URL</span>
               </button>
             )}
@@ -409,7 +458,7 @@ export function ShortUrlsPage() {
                               )
                             }
                           >
-                            <CopyIcon />
+                            <CopyIcon width={13} height={13} />
                           </button>
                         </div>
                         <div className="muted-text text-xs">
@@ -464,7 +513,7 @@ export function ShortUrlsPage() {
                         >
                           {formatNumber(item.visitsSummary.total)}
                         </button>
-                        <div className="muted-text text-xs">
+                        <div className="muted-text text-xs tabular">
                           {formatNumber(item.visitsSummary.nonBots)}h /{' '}
                           {formatNumber(item.visitsSummary.bots)}b
                         </div>
@@ -507,7 +556,7 @@ export function ShortUrlsPage() {
                               )
                             }
                           >
-                            <ChartIcon />
+                            <ChartIcon width={14} height={14} />
                           </button>
                           <button
                             type="button"
@@ -515,7 +564,7 @@ export function ShortUrlsPage() {
                             title="QR Code"
                             onClick={() => setQrItem(item)}
                           >
-                            <QrIcon />
+                            <QrIcon width={14} height={14} />
                           </button>
                           <button
                             type="button"
@@ -523,7 +572,7 @@ export function ShortUrlsPage() {
                             title="Redirect Rules"
                             onClick={() => setRulesItem(item)}
                           >
-                            <RulesIcon />
+                            <RulesIcon width={14} height={14} />
                           </button>
                           <button
                             type="button"
@@ -534,7 +583,7 @@ export function ShortUrlsPage() {
                               setCreateOpen(true);
                             }}
                           >
-                            <EditIcon />
+                            <EditIcon width={14} height={14} />
                           </button>
                           <a
                             href={item.shortUrl}
@@ -543,7 +592,7 @@ export function ShortUrlsPage() {
                             className="icon-btn"
                             title="Open Short URL"
                           >
-                            <ExternalIcon />
+                            <ExternalIcon width={14} height={14} />
                           </a>
                           <button
                             type="button"
@@ -554,7 +603,7 @@ export function ShortUrlsPage() {
                               setDeletingItem(item);
                             }}
                           >
-                            <TrashIcon />
+                            <TrashIcon width={14} height={14} />
                           </button>
                         </div>
                       </td>
@@ -568,36 +617,48 @@ export function ShortUrlsPage() {
         )}
       </section>
 
-      <CreateEditShortUrlModal
-        open={createOpen}
-        client={client}
-        editing={editingItem}
-        availableDomains={availableDomains}
-        onClose={() => {
-          setCreateOpen(false);
-          setEditingItem(null);
-        }}
-        onSaved={() => {
-          setCreateOpen(false);
-          setEditingItem(null);
-          void loadShortUrls();
-        }}
-      />
+      {createOpen && (
+        <Suspense fallback={null}>
+          <CreateEditShortUrlModal
+            open
+            client={client}
+            editing={editingItem}
+            availableDomains={availableDomains}
+            onClose={() => {
+              setCreateOpen(false);
+              setEditingItem(null);
+            }}
+            onSaved={() => {
+              setCreateOpen(false);
+              setEditingItem(null);
+              void loadShortUrls();
+            }}
+          />
+        </Suspense>
+      )}
 
-      <QrCodeModal
-        open={Boolean(qrItem)}
-        client={client}
-        shortUrl={qrItem}
-        onClose={() => setQrItem(null)}
-      />
+      {qrItem && (
+        <Suspense fallback={null}>
+          <QrCodeModal
+            open
+            client={client}
+            shortUrl={qrItem}
+            onClose={() => setQrItem(null)}
+          />
+        </Suspense>
+      )}
 
-      <RedirectRulesModal
-        open={Boolean(rulesItem)}
-        client={client}
-        shortUrl={rulesItem}
-        onClose={() => setRulesItem(null)}
-        onUpdated={() => void loadShortUrls()}
-      />
+      {rulesItem && (
+        <Suspense fallback={null}>
+          <RedirectRulesModal
+            open
+            client={client}
+            shortUrl={rulesItem}
+            onClose={() => setRulesItem(null)}
+            onUpdated={() => void loadShortUrls()}
+          />
+        </Suspense>
+      )}
 
       <Modal
         open={Boolean(deletingItem)}

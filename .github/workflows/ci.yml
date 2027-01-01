@@ -11,7 +11,7 @@ env:
 
 jobs:
   check-and-test:
-    name: Build, Lint & Test (SQLite + Embedded UI)
+    name: Build, Lint & Test (SQLite + Decoupled/Embedded UI)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +26,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Install and build embedded Web UI
+      - name: Install, typecheck, and build standalone Web UI
         run: |
           pnpm --dir web install --frozen-lockfile
           pnpm --dir web typecheck
@@ -41,8 +41,14 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Clippy
+      - name: Clippy (default decoupled build)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run workspace tests
+      - name: Clippy (optional embedded-ui feature)
+        run: cargo clippy --workspace --all-targets --features shlink-server/embedded-ui -- -D warnings
+
+      - name: Run workspace tests (default decoupled build)
         run: cargo test --workspace --locked
+
+      - name: Run embedded-ui REST tests
+        run: cargo test -p shlink-rest --features embedded-ui --locked

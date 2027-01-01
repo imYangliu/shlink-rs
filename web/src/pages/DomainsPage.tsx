@@ -133,7 +133,7 @@ export function DomainsPage() {
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <section className="card">
+      <section className="card card-flush">
         {domains.length === 0 ? (
           <div className="empty-state-box">
             <p className="muted-text">{loading ? 'Loading domains...' : 'No domains found.'}</p>

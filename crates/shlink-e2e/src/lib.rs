@@ -1,9 +1,9 @@
 //! Shared black-box acceptance and integration test helpers for Shlink-RS.
 
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -78,8 +78,31 @@ impl Drop for LiveServer {
     }
 }
 
+/// Return the built `web/dist` directory if present, or a deterministic temp fixture directory.
+#[must_use]
+pub fn ensure_test_web_ui_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let workspace_dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist");
+        if workspace_dist.join("index.html").is_file() {
+            return workspace_dist;
+        }
+        let dir = std::env::temp_dir().join(format!("shlink_e2e_ui_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("assets")).expect("create fixture web ui dir");
+        std::fs::write(
+            dir.join("index.html"),
+            r#"<!doctype html><html><head><title>Shlink-RS Admin</title><script type="module" src="./assets/app.js"></script><link rel="stylesheet" href="./assets/app.css"></head><body><div id="root"></div></body></html>"#,
+        )
+        .expect("write fixture index.html");
+        std::fs::write(dir.join("assets/app.js"), "console.log('shlink-rs');").expect("write js");
+        std::fs::write(dir.join("assets/app.css"), "body{}").expect("write css");
+        dir
+    })
+    .clone()
+}
+
 /// Build an isolated `AppConfig` backed by SQLite `:memory:` with title auto-resolution disabled
-/// and embedded Web UI enabled.
+/// and Web UI enabled using `ensure_test_web_ui_dir()`.
 #[must_use]
 pub fn test_sqlite_config() -> AppConfig {
     let mut cfg = AppConfig::from_env_with(|_| None).expect("default AppConfig");
@@ -98,7 +121,11 @@ pub fn test_sqlite_config() -> AppConfig {
     cfg.server.default_domain = "localhost:8080".to_string();
     cfg.url_shortener.default_domain = "localhost:8080".to_string();
     cfg.url_shortener.auto_resolve_titles = false;
+    let ui_dir = ensure_test_web_ui_dir().to_string_lossy().to_string();
     cfg.embedded_web_ui_enabled = true;
+    cfg.server.embedded_web_ui_enabled = true;
+    cfg.web_ui_dir = Some(ui_dir.clone());
+    cfg.server.web_ui_dir = Some(ui_dir);
     cfg.geolite.skip_initial_download = true;
     cfg
 }

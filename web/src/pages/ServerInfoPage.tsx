@@ -17,16 +17,26 @@ export function ServerInfoPage() {
   const [showToken, setShowToken] = useState(false);
 
   const loadInfo = useCallback(async () => {
-    await refreshHealth();
-    if (!client) return;
+    if (!client) {
+      await refreshHealth();
+      return;
+    }
     setLoadingMercure(true);
     setMercureError(null);
     setMercureNotConfigured(false);
-    try {
-      const info = await client.getMercureInfo();
-      setMercureInfo(info);
-    } catch (err) {
+    const [, mercureResult] = await Promise.all([
+      refreshHealth(),
+      client
+        .getMercureInfo()
+        .then((info) => ({ ok: true as const, info }))
+        .catch((err) => ({ ok: false as const, err })),
+    ]);
+
+    if (mercureResult.ok) {
+      setMercureInfo(mercureResult.info);
+    } else {
       setMercureInfo(null);
+      const { err } = mercureResult;
       if (
         err instanceof ShlinkApiError &&
         (err.status === 501 || err.errorCode === 'mercure-not-configured')
@@ -35,9 +45,8 @@ export function ServerInfoPage() {
       } else {
         setMercureError(formatApiError(err));
       }
-    } finally {
-      setLoadingMercure(false);
     }
+    setLoadingMercure(false);
   }, [client, refreshHealth]);
 
   useEffect(() => {
@@ -223,7 +232,7 @@ export function ServerInfoPage() {
         <p className="muted-text text-sm">
           Point the official <code>shlink-web-client</code> at{' '}
           <code>{client?.baseUrl || window.location.origin}</code> with your <code>X-Api-Key</code>{' '}
-          to use any standard Shlink client alongside this embedded console.
+          to use any standard Shlink client alongside this Web UI console.
         </p>
       </section>
     </div>

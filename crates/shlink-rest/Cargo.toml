@@ -8,12 +8,16 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+embedded-ui = ["dep:rust-embed"]
+
 [dependencies]
 axum.workspace = true
 chrono.workspace = true
 ipnet.workspace = true
 mime_guess.workspace = true
-rust-embed.workspace = true
+rust-embed = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 shlink-core.workspace = true

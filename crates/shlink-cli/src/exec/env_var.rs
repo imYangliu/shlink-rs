@@ -12,6 +12,8 @@ const KNOWN_ENV_VARS: &[&str] = &[
     "APP_ENV",
     "HOST",
     "PORT",
+    "WEB_UI_ENABLED",
+    "WEB_UI_DIR",
     "EMBEDDED_WEB_UI_ENABLED",
     "DELETE_SHORT_URL_THRESHOLD",
     "DB_DRIVER",
@@ -151,7 +153,10 @@ fn default_from_config(key: &str, cfg: &AppConfig) -> Option<String> {
         "APP_ENV" => Some("prod".to_string()),
         "HOST" => Some(cfg.host.clone()),
         "PORT" => Some(cfg.port.to_string()),
-        "EMBEDDED_WEB_UI_ENABLED" => Some(cfg.embedded_web_ui_enabled.to_string()),
+        "WEB_UI_ENABLED" | "EMBEDDED_WEB_UI_ENABLED" => {
+            Some(cfg.embedded_web_ui_enabled.to_string())
+        }
+        "WEB_UI_DIR" => cfg.web_ui_dir.clone(),
         "DELETE_SHORT_URL_THRESHOLD" => {
             if cfg.delete_short_urls.check_visits_threshold {
                 Some(cfg.delete_short_urls.visits_threshold.to_string())

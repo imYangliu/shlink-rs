@@ -11,12 +11,12 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
 repository = "https://github.com/imYangliu/shlink-rs"
-description = "A Rust reimplementation of Shlink, the self-hosted URL shortener, with 100% Shlink REST API compatibility and an embedded Web UI"
+description = "A Rust reimplementation of Shlink, the self-hosted URL shortener, with 100% Shlink REST API compatibility and an optional Geist Web UI"
 
 [workspace.dependencies]
 shlink-core = { path = "crates/shlink-core" }

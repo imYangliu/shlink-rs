@@ -8,7 +8,7 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-**Shlink-RS** is a high-performance, ultra-low-footprint Rust reimplementation of [Shlink](https://github.com/shlinkio/shlink), the self-hosted URL shortener. It ships as a **single ~38 MB binary** combining a drop-in Shlink REST API (`v1`/`v2`/`v3`) server, a zero-dependency **embedded Admin Web UI** (`/admin`), and a 34-command CLI across all 5 Shlink database engines — idling at **~2–4 MiB RAM**.
+**Shlink-RS** is a high-performance, ultra-low-footprint Rust reimplementation of [Shlink](https://github.com/shlinkio/shlink), the self-hosted URL shortener. It ships as a **decoupled ~38 MB binary** combining a drop-in Shlink REST API (`v1`/`v2`/`v3`) server and a 34-command CLI across all 5 Shlink database engines, paired with a standalone Geist-themed **Admin Web UI** (`shlink-rs-web-<tag>.tar.gz`, also mountable via `WEB_UI_DIR` or optionally embedded via `--features shlink-server/embedded-ui`) — idling at **~2–4 MiB RAM**.
 
 ## Table of Contents
 
@@ -22,7 +22,7 @@
   - [Build from Source](#build-from-source)
   - [Migrate from PHP Shlink](#migrate-from-php-shlink)
 - [Usage](#usage)
-  - [Embedded Admin Web UI](#embedded-admin-web-ui)
+  - [Admin Web UI (Decoupled by Default)](#admin-web-ui-decoupled-by-default)
   - [Official Shlink Web Client and REST API](#official-shlink-web-client-and-rest-api)
   - [Public Endpoints](#public-endpoints)
   - [CLI Commands](#cli-commands)
@@ -35,7 +35,7 @@
 ## Features
 
 - **Drop-in Shlink REST API (`v1` / `v2` / `v3`)**: Compatible with the official [Shlink Web Client](https://app.shlink.io) and existing Shlink SDKs and automations, including RFC 7807 Problem Details errors and role-scoped API keys (`AUTHORED_SHORT_URLS`, `DOMAIN_SPECIFIC`, `NO_ORPHAN_VISITS`, expiration dates).
-- **Embedded Admin Web UI (`/admin`)**: React + TypeScript SPA compiled directly into the binary via `rust-embed` — manage short URLs, conditional redirect rules, QR codes, visit analytics, tags, multi-domain 404 redirects, session API key profiles, and server health with zero extra containers (disable with `EMBEDDED_WEB_UI_ENABLED=false`).
+- **Decoupled Geist Admin Web UI (`shlink-rs-web`)**: Minimalist neutral React + TypeScript SPA with Light / Dark / System themes, code-split routes/modals, and zero API key persistence in `localStorage`. **Disabled and decoupled by default** so `/admin` stays off public short-link domains; deploy standalone on any private host, mount via `WEB_UI_DIR`, or opt into single-binary embedding with `--features shlink-server/embedded-ui`.
 - **All 5 Shlink Database Engines**: SQLite (zero-config default with WAL mode), PostgreSQL, MySQL, MariaDB (`sqlx`), and Microsoft SQL Server / MSSQL (`tiberius` + `bb8`), with automatic schema migrations on server startup.
 - **Rich Shortening & Routing**: Custom slugs, multi-segment slugs, path prefixes, `validSince` / `validUntil`, `maxVisits`, multi-domain hosting with per-domain not-found redirects (`base_url`, `regular_404`, `invalid_short_url`), 11 dynamic redirect condition types (`device`, `browser`, `language`, `query-param`, `any-value-query-param`, `valueless-query-param`, `ip-address`, `geolocation-country-code`, `geolocation-city-name`, `before-date`, `after-date`), built-in QR code generation (`PNG`, `SVG`, `WebP`), 1×1 GIF tracking pixel, dynamic `/robots.txt`, and SSRF-guarded HTML `<title>` auto-resolution.
 - **Privacy-Aware Analytics & GeoIP**: Non-orphan and orphan visit tracking, MaxMind GeoLite2-City auto-download and IP geolocation (`visit:download-db` / `visit:locate`), IP anonymization (`ANONYMIZE_REMOTE_ADDR=true` by default), and granular tracking opt-outs.
@@ -79,7 +79,7 @@ docker run -d --name shlink-rs \
 Once started:
 
 - Health check: `http://localhost:8080/rest/health`
-- Embedded Admin UI: `http://localhost:8080/admin`
+- Admin UI: disabled by default (see [Admin Web UI (Decoupled by Default)](#admin-web-ui-decoupled-by-default) to deploy `shlink-rs-web` separately or mount via `WEB_UI_DIR`)
 
 `shlink-rs` automatically runs pending database migrations on startup and seeds `INITIAL_API_KEY` if no API keys exist yet. You can generate additional keys anytime with:
 
@@ -172,9 +172,15 @@ Rebuild the embedded web bundle before compiling the server binary:
 
 ```bash
 pnpm --dir web install --frozen-lockfile
-pnpm --dir web build
+# Default decoupled server binary (does not require Node.js or web/dist)
 cargo build --release --locked --bin shlink-rs
 ./target/release/shlink-rs --help
+
+# Optional: build standalone Web UI bundle
+pnpm --dir web install --frozen-lockfile && pnpm --dir web build
+
+# Optional: single-binary mode with Web UI embedded via rust-embed
+cargo build --release --locked --bin shlink-rs --features shlink-server/embedded-ui
 ```
 
 ### Migrate from PHP Shlink
@@ -203,17 +209,21 @@ The live importer paginates automatically, writes visits in chunked idempotent t
 
 ## Usage
 
-### Embedded Admin Web UI
+### Admin Web UI (Decoupled by Default)
 
-Open `http://<host>:<port>/admin` (or `<BASE_PATH>/admin` when `BASE_PATH` is set). Paste an API key to create an in-memory session profile and access:
+Starting in `v0.3.0`, the Admin Web UI is **decoupled from the `shlink-rs` binary and disabled by default** so `/admin` is not exposed on your public short-link domain. Choose any of three deployment modes:
 
-- **Dashboard**: Total short URLs, visit summaries, and quick actions
-- **Short URLs**: Create, edit, filter, manage conditional redirect rules, and preview/download QR codes
-- **Visits**: Non-orphan and orphan visit analytics with filtering
-- **Tags**: Browse, rename, delete, and inspect tag visit metrics
-- **Domains**: Manage multi-domain listings and per-domain not-found redirects
-- **API Keys**: Manage in-memory connection profiles for the current browser session
-- **Server Info**: Runtime health and environment overview
+1. **Standalone SPA (recommended)**: Download `shlink-rs-web-<tag>.tar.gz` from GitHub Releases (or build `web/dist` with `pnpm --dir web build`) and host it on a private domain, Nginx, Cloudflare Pages, or Vercel. Enter your **Server URL** (e.g., `https://s.example.com`) and `X-Api-Key` to connect cross-origin.
+2. **External Static Directory (`WEB_UI_DIR`)**: Mount the extracted `web/dist` directory into your container/host and set `WEB_UI_DIR=/path/to/web/dist`. This serves the UI at `/admin` (or `<BASE_PATH>/admin`) and updates independently of the Rust binary. Toggle anytime with `WEB_UI_ENABLED=true|false`.
+3. **Optional Single-Binary Mode (`--features shlink-server/embedded-ui`)**: Compile with `--features shlink-server/embedded-ui` and start with `WEB_UI_ENABLED=true` to bundle `web/dist` inside the binary.
+
+Keys are held strictly in memory (never written to `localStorage`). Features include:
+
+- **Overview**: Human/bot split KPIs, inline quick-shorten bar, recent short URLs, and top tags
+- **Short URLs**: Search (`/` shortcut), filters, conditional redirect rules, and QR code preview/download
+- **Visits**: High-density non-orphan/orphan analytics with top locations & requested paths
+- **Tags & Domains**: Usage stats, rename/delete tags, and per-domain not-found redirects
+- **API Keys & Server**: Session scope diagnostics, interactive CLI key builder (`--key` / `--key-hash`), health & Mercure status
 
 ### Official Shlink Web Client and REST API
 
@@ -267,7 +277,8 @@ Run `shlink-rs --help` or `shlink-rs <command> --help` for full flags. Running `
 | `DEFAULT_DOMAIN` | `localhost:<PORT>` | Default short URL authority |
 | `IS_HTTPS_ENABLED` | `false` | Emit `https://` URLs by default |
 | `BASE_PATH` | `""` | Optional URL path prefix (e.g. `/shlink`) |
-| `EMBEDDED_WEB_UI_ENABLED` | `true` | Serve the embedded Admin UI at `/admin` |
+| `WEB_UI_ENABLED` | `false` (`true` if `WEB_UI_DIR` is set) | Serve the Admin UI at `/admin` (legacy alias: `EMBEDDED_WEB_UI_ENABLED`) |
+| `WEB_UI_DIR` | — | Path to a built `web/dist` static directory served at `/admin` |
 | `INITIAL_API_KEY` | — | Seed an initial API key on startup if no keys exist |
 | `TIMEZONE` | `UTC` | Server timezone |
 | `LOGS_FORMAT` | `console` | Log format (`console` or `json`) |

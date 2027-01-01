@@ -1,11 +1,21 @@
 import { useState, type FormEvent } from 'react';
 import { resolveServerBaseUrl } from '../api/client';
-import { CopyIcon, KeyIcon, RefreshIcon, TrashIcon } from '../components/Icons';
+import {
+  BrandLogoIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  KeyIcon,
+  RefreshIcon,
+  TerminalIcon,
+  TrashIcon,
+} from '../components/Icons';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
+import { useRouter } from '../router';
 import { copyToClipboard, formatDateTime, maskApiKey } from '../utils/format';
 
 export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) {
+  const { adminBase } = useRouter();
   const {
     profiles,
     activeProfile,
@@ -28,19 +38,28 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
   const [showKey, setShowKey] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
+  const [showCliHelp, setShowCliHelp] = useState(false);
 
   // Interactive CLI command generator state
   const [cliName, setCliName] = useState('admin-web');
+  const [cliKey, setCliKey] = useState('');
+  const [cliKeyHash, setCliKeyHash] = useState('');
   const [cliExpiry, setCliExpiry] = useState('');
   const [cliAuthorOnly, setCliAuthorOnly] = useState(false);
   const [cliDomainOnly, setCliDomainOnly] = useState('');
   const [cliNoOrphan, setCliNoOrphan] = useState(false);
 
   const sameOriginResolved = resolveServerBaseUrl('');
+  const isStandaloneRemoteHint = adminBase === '' && Boolean(healthError);
 
   const generatedCliCommand = (() => {
     const parts = ['shlink-rs api-key:generate'];
     if (cliName.trim()) parts.push(`--name "${cliName.trim()}"`);
+    if (cliKeyHash.trim()) {
+      parts.push(`--key-hash "${cliKeyHash.trim()}"`);
+    } else if (cliKey.trim()) {
+      parts.push(`--key "${cliKey.trim()}"`);
+    }
     if (cliExpiry.trim()) parts.push(`--expiration-date "${cliExpiry.trim()}"`);
     if (cliAuthorOnly) parts.push('--author-only');
     if (cliDomainOnly.trim()) parts.push(`--domain-only "${cliDomainOnly.trim()}"`);
@@ -82,31 +101,177 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
     }
   };
 
-  return (
-    <div className={isLoginGate ? 'login-gate-wrap' : 'stack-lg'}>
-      {isLoginGate && (
+  if (isLoginGate) {
+    return (
+      <div className="login-gate-shell">
         <div className="login-hero">
-          <div className="brand-mark brand-mark-lg">S</div>
+          <div className="brand-mark brand-mark-lg">
+            <BrandLogoIcon width={20} height={20} />
+          </div>
           <h1>Connect to Shlink-RS</h1>
-          <p className="muted-text">
-            Enter a valid Shlink API key to manage short URLs, tags, domains, redirect rules, and
-            visit analytics.
+          <p className="muted-text text-sm">
+            Sign in with your <code>X-Api-Key</code> to manage links, rules, domains, and visits.
           </p>
         </div>
-      )}
+
+        <section className="login-card">
+          {isStandaloneRemoteHint && (
+            <div className="standalone-banner mb-3">
+              Running in <strong>standalone mode</strong>. Enter your Shlink server URL below (e.g.{' '}
+              <code>https://yli.li</code>) along with your API key.
+            </div>
+          )}
+
+          {(formError || authError) && (
+            <div className="alert alert-error mb-3">{formError || authError}</div>
+          )}
+
+          <form onSubmit={handleSubmit} className="form-stack">
+            {(isStandaloneRemoteHint || serverUrl) && (
+              <div className="field">
+                <label htmlFor="server-url-input">Server URL</label>
+                <input
+                  id="server-url-input"
+                  type="url"
+                  className="input"
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  placeholder="https://s.example.com"
+                  autoComplete="url"
+                />
+              </div>
+            )}
+
+            <div className="field">
+              <label htmlFor="api-key-input">API Key</label>
+              <div className="input-group">
+                <input
+                  id="api-key-input"
+                  type={showKey ? 'text' : 'password'}
+                  className="input mono"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="Paste your X-Api-Key"
+                  autoComplete="off"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowKey((s) => !s)}
+                >
+                  {showKey ? 'Hide' : 'Show'}
+                </button>
+              </div>
+            </div>
+
+            {!isStandaloneRemoteHint && !serverUrl && (
+              <div className="field">
+                <label htmlFor="server-url-input">Server URL (optional)</label>
+                <input
+                  id="server-url-input"
+                  type="url"
+                  className="input"
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  placeholder={`Same-origin (${sameOriginResolved || window.location.origin})`}
+                />
+              </div>
+            )}
+
+            <div className="field">
+              <label htmlFor="profile-label-input">Session Label (optional)</label>
+              <input
+                id="profile-label-input"
+                type="text"
+                className="input"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="Production Admin"
+              />
+            </div>
+
+            <button type="submit" className="btn btn-primary btn-block" disabled={validating}>
+              {validating ? 'Validating...' : 'Connect'}
+            </button>
+          </form>
+
+          <p className="muted-text text-xs mt-3" style={{ textAlign: 'center' }}>
+            Keys remain strictly in memory and are never written to <code>localStorage</code>.
+          </p>
+        </section>
+
+        <div>
+          <button
+            type="button"
+            className="disclosure-btn"
+            aria-expanded={showCliHelp}
+            onClick={() => setShowCliHelp((v) => !v)}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+              <TerminalIcon width={14} height={14} />
+              Need an API key? Generate via CLI
+            </span>
+            <ChevronDownIcon
+              width={14}
+              height={14}
+              className={`disclosure-chevron ${showCliHelp ? 'open' : ''}`}
+            />
+          </button>
+
+          {showCliHelp && (
+            <div className="cli-builder mt-2">
+              <div className="code-copy-box">
+                <code className="mono">{generatedCliCommand}</code>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={() => void handleCopy(generatedCliCommand, 'CLI command copied')}
+                >
+                  <CopyIcon width={13} height={13} />
+                  <span>Copy</span>
+                </button>
+              </div>
+              <p className="muted-text text-xs mt-2">
+                Run this command on your Shlink-RS server host or inside the container using{' '}
+                <code>docker exec</code>.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="stack-lg">
+      <div className="page-head">
+        <div>
+          <h1>API Keys &amp; Auth</h1>
+          <p className="muted-text text-sm">
+            Manage in-memory session keys, verify permissions, and build server CLI commands.
+          </p>
+        </div>
+      </div>
 
       <div className="grid-2">
         <section className="card">
           <div className="card-header">
             <div>
-              <h2>{activeProfile ? 'Connect / Add Another API Key' : 'API Key Authentication'}</h2>
+              <h2>{activeProfile ? 'Connect Another API Key' : 'API Key Authentication'}</h2>
               <p className="muted-text text-sm">
-                Sent via <code>X-Api-Key</code> header and validated against{' '}
-                <code>/rest/v3/short-urls?itemsPerPage=1</code> &amp; <code>/rest/v3/visits</code>.
+                Sent via <code>X-Api-Key</code> and validated concurrently against REST v3.
               </p>
             </div>
             <KeyIcon className="muted-icon" />
           </div>
+
+          {isStandaloneRemoteHint && (
+            <div className="standalone-banner mb-3">
+              No local <code>/rest/health</code> detected at this origin. Provide the remote{' '}
+              <strong>Server URL</strong> (e.g. <code>https://yli.li</code>) to connect cross-origin.
+            </div>
+          )}
 
           {(formError || authError) && (
             <div className="alert alert-error mb-3">{formError || authError}</div>
@@ -143,12 +308,8 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
                 className="input"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                placeholder={`Leave empty for same-origin (${sameOriginResolved || window.location.origin})`}
+                placeholder={`Same-origin (${sameOriginResolved || window.location.origin})`}
               />
-              <span className="field-hint">
-                Default empty string uses the current origin
-                {sameOriginResolved ? ` with base path "${sameOriginResolved}"` : ''}.
-              </span>
             </div>
 
             <div className="field">
@@ -159,7 +320,7 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
                 className="input"
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
-                placeholder="e.g. Production Admin or Marketing Domain Key"
+                placeholder="Production Admin"
               />
             </div>
 
@@ -179,7 +340,7 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
         <section className="card">
           <div className="card-header">
             <div>
-              <h2>Active Session &amp; Permissions Scope</h2>
+              <h2>Session Scope &amp; Diagnostics</h2>
               <p className="muted-text text-sm">
                 Live health and inferred role permissions for the active key.
               </p>
@@ -191,8 +352,8 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
                 onClick={() => void handleProbe()}
                 disabled={probing}
               >
-                <RefreshIcon />
-                <span>{probing ? 'Probing...' : 'Verify Permissions'}</span>
+                <RefreshIcon width={14} height={14} />
+                <span>{probing ? 'Probing...' : 'Verify'}</span>
               </button>
             )}
           </div>
@@ -202,9 +363,7 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
               <span className="kv-key">Health Endpoint</span>
               <span className="kv-val">
                 <span className={`badge ${health?.status === 'pass' ? 'badge-ok' : 'badge-warn'}`}>
-                  {health
-                    ? `${health.status} · v${health.version}`
-                    : healthError || 'Checking...'}
+                  {health ? `${health.status} · v${health.version}` : healthError || 'Checking...'}
                 </span>
               </span>
             </div>
@@ -213,7 +372,7 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
               <>
                 <div className="kv-row">
                   <span className="kv-key">Active Profile</span>
-                  <span className="kv-val">{activeProfile.label}</span>
+                  <span className="kv-val font-medium">{activeProfile.label}</span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-key">Key Fingerprint</span>
@@ -241,7 +400,7 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
                     </div>
                     <div className="kv-row">
                       <span className="kv-key">Accessible Domains</span>
-                      <span className="kv-val">
+                      <span className="kv-val mono">
                         {scopeReport.accessibleDomains.length > 0
                           ? scopeReport.accessibleDomains.join(', ')
                           : 'Default domain only'}
@@ -249,20 +408,20 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
                     </div>
                     <div className="kv-row">
                       <span className="kv-key">Orphan Visits</span>
-                      <span className="kv-val">
+                      <span className="kv-val tabular">
                         {scopeReport.orphanVisitsTotal > 0
-                          ? `${scopeReport.orphanVisitsTotal} visible`
-                          : '0 visible (empty or NO_ORPHAN_VISITS role)'}
+                          ? `${scopeReport.orphanVisitsTotal.toLocaleString()} visible`
+                          : '0 visible'}
                       </span>
                     </div>
                     <div className="kv-row">
                       <span className="kv-key">Tag Rename / Delete</span>
                       <span className="kv-val">
                         {scopeReport.tagWriteAllowed === null
-                          ? 'Click "Verify Permissions" to probe'
+                          ? 'Click Verify to probe'
                           : scopeReport.tagWriteAllowed
                             ? 'Allowed (Admin)'
-                            : 'Forbidden (403 — restricted role)'}
+                            : 'Forbidden (403)'}
                       </span>
                     </div>
                   </>
@@ -276,12 +435,12 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
       </div>
 
       {profiles.length > 0 && (
-        <section className="card">
-          <div className="card-header">
+        <section className="card card-flush">
+          <div className="card-header" style={{ padding: '1rem 1.25rem', marginBottom: 0 }}>
             <div>
-              <h2>Session Key Profiles</h2>
+              <h2>In-Memory Key Profiles</h2>
               <p className="muted-text text-sm">
-                Keys stay in memory until logout or reload.
+                Cleared automatically on logout or page reload.
               </p>
             </div>
           </div>
@@ -302,7 +461,7 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
                   return (
                     <tr key={p.id} className={isCurrent ? 'row-highlight' : ''}>
                       <td>
-                        <strong>{p.label}</strong>{' '}
+                        <span className="font-medium">{p.label}</span>{' '}
                         {isCurrent && <span className="badge badge-ok">Active</span>}
                       </td>
                       <td className="mono">{maskApiKey(p.apiKey)}</td>
@@ -321,11 +480,11 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
                           )}
                           <button
                             type="button"
-                            className="btn btn-danger-ghost btn-xs"
+                            className="icon-btn icon-btn-danger"
                             onClick={() => removeProfile(p.id)}
-                            title="Forget saved profile"
+                            title="Forget profile"
                           >
-                            <TrashIcon />
+                            <TrashIcon width={14} height={14} />
                           </button>
                         </div>
                       </td>
@@ -341,11 +500,10 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
       <section className="card">
         <div className="card-header">
           <div>
-            <h2>CLI API Key Management (Server-Side)</h2>
+            <h2>CLI Key Builder &amp; Reference</h2>
             <p className="muted-text text-sm">
-              Per the official Shlink REST API specification, there are no HTTP{' '}
-              <code>/rest/v3/api-keys</code> CRUD endpoints. Keys are created, listed, disabled,
-              renamed, and deleted via the <code>shlink-rs</code> CLI on the server host.
+              Generate keys with optional explicit plaintext (<code>--key</code>) or pre-hashed
+              SHA-256 (<code>--key-hash</code>) directly on the server.
             </p>
           </div>
         </div>
@@ -382,6 +540,27 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
                 placeholder="s.example.com"
               />
             </div>
+            <div className="field">
+              <label htmlFor="cli-key">Explicit Key (--key)</label>
+              <input
+                id="cli-key"
+                className="input input-sm mono"
+                value={cliKey}
+                onChange={(e) => setCliKey(e.target.value)}
+                placeholder="Optional custom secret"
+                disabled={Boolean(cliKeyHash.trim())}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="cli-key-hash">SHA-256 Hash (--key-hash)</label>
+              <input
+                id="cli-key-hash"
+                className="input input-sm mono"
+                value={cliKeyHash}
+                onChange={(e) => setCliKeyHash(e.target.value)}
+                placeholder="Optional 64-hex hash"
+              />
+            </div>
           </div>
 
           <div className="checkbox-row mt-2">
@@ -410,19 +589,23 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
               className="btn btn-secondary btn-xs"
               onClick={() => void handleCopy(generatedCliCommand, 'CLI command copied')}
             >
-              <CopyIcon />
+              <CopyIcon width={13} height={13} />
               <span>Copy</span>
             </button>
           </div>
         </div>
 
-        <div className="cli-ref-grid mt-4">
+        <div className="cli-ref-grid mt-3">
           {[
-            { cmd: 'shlink-rs api-key:list', desc: 'List all API keys, status, expiration, and roles' },
-            { cmd: 'shlink-rs api-key:initial <key>', desc: 'Seed an initial key when zero keys exist' },
+            { cmd: 'shlink-rs api-key:list', desc: 'List API keys, status, expiry, and roles' },
+            { cmd: 'shlink-rs api-key:initial <key>', desc: 'Seed an initial key on empty DB' },
             { cmd: 'shlink-rs api-key:rename <old> <new>', desc: 'Rename an existing API key' },
-            { cmd: 'shlink-rs api-key:disable <name>', desc: 'Disable an API key without deleting it' },
+            { cmd: 'shlink-rs api-key:disable <name>', desc: 'Disable a key without deleting' },
             { cmd: 'shlink-rs api-key:delete <name>', desc: 'Permanently delete an API key' },
+            {
+              cmd: 'shlink-rs short-url:import shlink --url <url> --api-key <key>',
+              desc: 'Stream migrate from a live Shlink server',
+            },
           ].map((item) => (
             <div key={item.cmd} className="cli-ref-item">
               <div className="cli-ref-head">
@@ -433,7 +616,7 @@ export function ApiKeysPage({ isLoginGate = false }: { isLoginGate?: boolean }) 
                   title="Copy command"
                   onClick={() => void handleCopy(item.cmd, 'Command copied')}
                 >
-                  <CopyIcon />
+                  <CopyIcon width={13} height={13} />
                 </button>
               </div>
               <div className="muted-text text-xs">{item.desc}</div>

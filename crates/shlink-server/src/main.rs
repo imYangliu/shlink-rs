@@ -105,7 +105,8 @@ async fn run_server(config: Arc<AppConfig>) -> anyhow::Result<()> {
     info!(
         driver = %config.db.driver,
         base_path = %config.server.base_path,
-        embedded_web_ui = config.server.embedded_web_ui_enabled,
+        web_ui = config.server.embedded_web_ui_enabled,
+        web_ui_dir = ?config.server.web_ui_dir,
         "starting shlink-rs server on http://{local_addr}"
     );
 

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Git tag to build and attach release assets to (e.g. v0.1.0)'
+        description: 'Git tag to build and attach release assets to (e.g. v0.3.0)'
         required: true
         type: string
 
@@ -35,7 +35,7 @@ jobs:
           fi
 
   build-web:
-    name: Build Embedded Web UI
+    name: Build Standalone Web UI
     needs: resolve-tag
     runs-on: ubuntu-latest
     steps:
@@ -53,20 +53,29 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Build web/dist
+      - name: Build and package standalone Web UI
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
           pnpm --dir web install --frozen-lockfile
+          pnpm --dir web typecheck
           pnpm --dir web build
+          mkdir -p dist
+          tar -C web/dist -czf "dist/shlink-rs-web-${TAG}.tar.gz" .
+          (cd dist && sha256sum "shlink-rs-web-${TAG}.tar.gz" > "shlink-rs-web-${TAG}.tar.gz.sha256")
+          ls -lh dist/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: web-dist
-          path: web/dist
+          name: release-web
+          path: |
+            dist/shlink-rs-web-*.tar.gz
+            dist/shlink-rs-web-*.tar.gz.sha256
           if-no-files-found: error
 
   build-linux:
     name: Build Linux ${{ matrix.arch }}
-    needs: [resolve-tag, build-web]
+    needs: [resolve-tag]
     strategy:
       fail-fast: false
       matrix:
@@ -85,12 +94,6 @@ jobs:
         with:
           ref: ${{ needs.resolve-tag.outputs.tag }}
 
-      - name: Download built Web UI
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
-
       - name: Cache Cargo registry & build artifacts
         uses: actions/cache@v4
         with:
@@ -103,7 +106,7 @@ jobs:
           restore-keys: |
             release-${{ matrix.arch }}-bookworm-
 
-      - name: Build release binary
+      - name: Build release binary (decoupled)
         run: |
           cargo build --release --locked --bin shlink-rs
           strip target/release/shlink-rs
@@ -141,13 +144,13 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release Assets
-    needs: [resolve-tag, build-linux]
+    needs: [resolve-tag, build-linux, build-web]
     runs-on: ubuntu-latest
     steps:
       - name: Download release archives
         uses: actions/download-artifact@v4
         with:
-          pattern: release-linux-*
+          pattern: release-*
           path: release-assets
           merge-multiple: true
 

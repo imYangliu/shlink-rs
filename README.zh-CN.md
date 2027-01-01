@@ -8,7 +8,7 @@
 
 [English](./README.md) | **简体中文**
 
-**Shlink-RS** 是自托管短链服务 [Shlink](https://github.com/shlinkio/shlink) 的高性能、超低占用 Rust 复刻实现。项目以**单个约 38 MB 的二进制文件**交付，集成了兼容官方协议的 Shlink REST API（`v1`/`v2`/`v3`）、零外部依赖的**内置管理后台**（`/admin`）以及涵盖全部 5 种数据库的 34 个 CLI 子命令，空闲内存仅 **~2–4 MiB**。
+**Shlink-RS** 是自托管短链服务 [Shlink](https://github.com/shlinkio/shlink) 的高性能、超低占用 Rust 复刻实现。项目默认以**前后端解耦的 ~38 MB 二进制文件**交付，集成了兼容官方协议的 Shlink REST API（`v1`/`v2`/`v3`）与涵盖全部 5 种数据库的 34 个 CLI 子命令，并配套独立发布的 Geist 极简风**管理后台**（`shlink-rs-web-<tag>.tar.gz`，支持 `WEB_UI_DIR` 外置挂载或 `--features shlink-server/embedded-ui` 可选内嵌），空闲内存仅 **~2–4 MiB**。
 
 ## 目录
 
@@ -22,7 +22,7 @@
   - [从源码构建](#从源码构建)
   - [从官方 PHP Shlink 平滑迁移](#从官方-php-shlink-平滑迁移)
 - [使用指南](#使用指南)
-  - [内置管理后台](#内置管理后台)
+  - [管理后台（默认解耦）](#管理后台默认解耦)
   - [官方 Web 客户端与 REST API](#官方-web-客户端与-rest-api)
   - [公开访问端点](#公开访问端点)
   - [CLI 命令行工具](#cli-命令行工具)
@@ -35,7 +35,7 @@
 ## 核心特性
 
 - **无缝兼容 Shlink REST API（`v1` / `v2` / `v3`）**：可直接对接官方 [Shlink Web Client](https://app.shlink.io) 与现有 SDK/自动化脚本，完整支持 RFC 7807 Problem Details 错误响应与细粒度权限 API Key（`AUTHORED_SHORT_URLS`、`DOMAIN_SPECIFIC`、`NO_ORPHAN_VISITS` 及过期时间）。
-- **内置轻量管理后台（`/admin`）**：基于 React + TypeScript 构建并通过 `rust-embed` 直接打包进二进制，无需额外前端容器即可管理短链、条件重定向规则、二维码、访问统计、标签、多域名 404 跳转、会话级 API Key 配置与服务健康状态（可通过 `EMBEDDED_WEB_UI_ENABLED=false` 关闭）。
+- **默认解耦的 Geist 管理后台（`shlink-rs-web`）**：基于 React + TypeScript 构建的 Vercel / Geist 极简中性风 SPA，支持浅色 / 深色 / 跟随系统主题、路由与弹窗按需分包加载，API Key 仅保存在内存中。**默认与二进制拆分且关闭 `/admin`**，避免将管理入口暴露在公网短链域名下；可独立部署到私有域名，也可通过 `WEB_UI_DIR` 外置挂载，或通过 `--features shlink-server/embedded-ui` 编译为单二进制。
 - **完整支持 5 种数据库**：SQLite（默认零配置，自动启用 WAL 模式）、PostgreSQL、MySQL、MariaDB（`sqlx`）与 Microsoft SQL Server / MSSQL（`tiberius` + `bb8`），服务启动时自动执行数据库迁移。
 - **丰富的短链与路由能力**：自定义短码、多段路径短码、路径前缀、`validSince` / `validUntil`、`maxVisits`、多域名独立未命中跳转（`base_url`、`regular_404`、`invalid_short_url`）、11 种动态重定向条件（`device`、`browser`、`language`、`query-param`、`any-value-query-param`、`valueless-query-param`、`ip-address`、`geolocation-country-code`、`geolocation-city-name`、`before-date`、`after-date`）、内置二维码生成（`PNG`、`SVG`、`WebP`）、1×1 GIF 追踪像素、动态 `/robots.txt` 以及带 SSRF 防护的 HTML `<title>` 自动抓取。
 - **隐私友好统计与 GeoIP**：区分正常访问与孤儿访问，支持 MaxMind GeoLite2-City 自动下载与 IP 定位（`visit:download-db` / `visit:locate`），默认开启 IP 匿名化（`ANONYMIZE_REMOTE_ADDR=true`）并提供细粒度追踪禁用选项。
@@ -79,7 +79,7 @@ docker run -d --name shlink-rs \
 启动后访问：
 
 - 健康检查：`http://localhost:8080/rest/health`
-- 内置管理后台：`http://localhost:8080/admin`
+- 管理后台：默认关闭（见[管理后台（默认解耦）](#管理后台默认解耦)了解独立部署 `shlink-rs-web` 或通过 `WEB_UI_DIR` 挂载的方法）
 
 `shlink-rs` 在启动时会自动执行待处理的数据库迁移，并在尚未存在任何 API Key 时自动初始化 `INITIAL_API_KEY`。之后可随时通过以下命令创建新密钥：
 
@@ -172,9 +172,15 @@ tar -xzf shlink-rs-v0.1.0-linux-x86_64.tar.gz
 
 ```bash
 pnpm --dir web install --frozen-lockfile
-pnpm --dir web build
+# 默认前后端解耦构建（无需 Node.js 或 web/dist）
 cargo build --release --locked --bin shlink-rs
 ./target/release/shlink-rs --help
+
+# 可选：单独构建静态前端产物
+pnpm --dir web install --frozen-lockfile && pnpm --dir web build
+
+# 可选：通过 rust-embed 将前端打包进单个二进制
+cargo build --release --locked --bin shlink-rs --features shlink-server/embedded-ui
 ```
 
 ### 从官方 PHP Shlink 平滑迁移
@@ -203,17 +209,21 @@ shlink-rs short-url:import shlink \
 
 ## 使用指南
 
-### 内置管理后台
+### 管理后台（默认解耦）
 
-打开 `http://<host>:<port>/admin`（若设置了 `BASE_PATH`，则访问 `<BASE_PATH>/admin`），粘贴 API Key 创建内存会话后即可使用：
+从 `v0.3.0` 起，管理后台默认**与 `shlink-rs` 二进制拆分且关闭 `/admin`**，防止公网短链域名暴露后台入口。支持三种灵活部署模式：
 
-- **仪表盘（Dashboard）**：短链总数、访问概览与快捷操作
-- **短链管理（Short URLs）**：创建、编辑、筛选、配置条件重定向规则及预览/下载二维码
-- **访问分析（Visits）**：正常访问与孤儿访问明细筛选与统计
-- **标签管理（Tags）**：浏览、重命名、删除标签及查看标签访问量
-- **域名管理（Domains）**：多域名列表及单域名未命中跳转配置
-- **API 密钥配置（API Keys）**：管理当前浏览器标签页内的内存连接配置
-- **服务信息（Server Info）**：运行状态、健康检查与环境信息
+1. **独立静态前端（推荐）**：从 GitHub Releases 下载 `shlink-rs-web-<tag>.tar.gz`（或执行 `pnpm --dir web build` 生成 `web/dist`），部署到私有域名、Nginx、Cloudflare Pages 或 Vercel，登录时填入 **Server URL**（如 `https://s.example.com`）与 `X-Api-Key` 即可跨域管理。
+2. **外置静态目录（`WEB_UI_DIR`）**：将解压后的 `web/dist` 挂载到宿主机/容器并设置 `WEB_UI_DIR=/path/to/web/dist`，无需重新编译 Rust 即可在 `/admin`（或 `<BASE_PATH>/admin`）提供管理后台，并可随时通过 `WEB_UI_ENABLED=true|false` 启停。
+3. **可选单二进制内嵌（`--features shlink-server/embedded-ui`）**：编译时加上 `--features shlink-server/embedded-ui`，运行时设置 `WEB_UI_ENABLED=true` 即可启用单二进制内嵌模式。
+
+所有 API Key 均仅保存在内存中（绝不写入 `localStorage`）。核心功能：
+
+- **概览（Overview）**：人机流量占比 KPI、快捷创建短链栏、最近短链与热门标签
+- **短链管理（Short URLs）**：支持 `/` 快捷键搜索、多维筛选、条件重定向规则与二维码预览/下载
+- **访问分析（Visits）**：高密度正常/孤儿访问列表，附带当前页热门地区与请求路径汇总
+- **标签与域名（Tags & Domains）**：标签用量统计、重命名/删除与多域名未命中跳转配置
+- **API 密钥与服务（API Keys & Server）**：权限范围诊断、支持 `--key` / `--key-hash` 的交互式 CLI 命令生成器、健康状态与 Mercure 状态
 
 ### 官方 Web 客户端与 REST API
 
@@ -267,7 +277,8 @@ curl -X POST http://localhost:8080/rest/v3/short-urls \
 | `DEFAULT_DOMAIN` | `localhost:<PORT>` | 默认短链域名（含端口） |
 | `IS_HTTPS_ENABLED` | `false` | 默认生成的短链是否使用 `https://` |
 | `BASE_PATH` | `""` | 可选子路径前缀（例如 `/shlink`） |
-| `EMBEDDED_WEB_UI_ENABLED` | `true` | 是否在 `/admin` 启用内置管理后台 |
+| `WEB_UI_ENABLED` | `false`（设置了 `WEB_UI_DIR` 时为 `true`） | 是否在 `/admin` 启用管理后台（兼容旧别名 `EMBEDDED_WEB_UI_ENABLED`） |
+| `WEB_UI_DIR` | — | 外置 `web/dist` 静态目录路径（在 `/admin` 下托管） |
 | `INITIAL_API_KEY` | — | 若数据库无任何密钥，启动时自动创建的初始 API Key |
 | `TIMEZONE` | `UTC` | 服务时区 |
 | `LOGS_FORMAT` | `console` | 日志格式（`console` 或 `json`） |

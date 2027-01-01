@@ -7,8 +7,8 @@ use std::time::Duration;
 use reqwest::{Client, StatusCode, header};
 use serde_json::{Value, json};
 use shlink_e2e::{
-    ChildGuard, TempDirGuard, resolve_shlink_rs_binary, seed_api_key, setup_sqlite_pool,
-    spawn_shlink, test_sqlite_config, wait_for_http_ok,
+    ChildGuard, TempDirGuard, ensure_test_web_ui_dir, resolve_shlink_rs_binary, seed_api_key,
+    setup_sqlite_pool, spawn_shlink, test_sqlite_config, wait_for_http_ok,
 };
 
 fn extract_asset_paths(html: &str, ext: &str) -> Vec<String> {
@@ -47,6 +47,7 @@ async fn live_shlink_rs_serves_embedded_admin_ui_and_full_admin_rest_workflow() 
         .env("DB_DRIVER", "sqlite")
         .env("DB_NAME", &db_str)
         .env("INITIAL_API_KEY", "ui-admin-secret")
+        .env("WEB_UI_DIR", ensure_test_web_ui_dir())
         .env("SKIP_INITIAL_GEOLITE_DOWNLOAD", "true")
         .env("AUTO_RESOLVE_TITLES", "false")
         .stdout(Stdio::null())
@@ -308,5 +309,48 @@ async fn admin_ui_respects_base_path_prefix() {
         assert_eq!(resp.status(), StatusCode::OK, "path={path}");
         let html = resp.text().await.unwrap();
         assert!(html.contains("<base href=\"/my-shlink/admin/\" />"));
+    }
+}
+
+#[tokio::test]
+async fn live_shlink_rs_disables_admin_ui_by_default() {
+    let bin = resolve_shlink_rs_binary();
+    let dir = TempDirGuard::new("shlink_web_ui_default_off");
+    let db_str = dir.path().join("off.sqlite").to_string_lossy().to_string();
+
+    let probe = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let child = Command::new(&bin)
+        .arg("serve")
+        .env("HOST", "127.0.0.1")
+        .env("PORT", port.to_string())
+        .env("DEFAULT_DOMAIN", format!("127.0.0.1:{port}"))
+        .env("DB_DRIVER", "sqlite")
+        .env("DB_NAME", &db_str)
+        .env("SKIP_INITIAL_GEOLITE_DOWNLOAD", "true")
+        .env_remove("WEB_UI_DIR")
+        .env_remove("WEB_UI_ENABLED")
+        .env_remove("EMBEDDED_WEB_UI_ENABLED")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn shlink-rs serve");
+    let mut guard = ChildGuard::new(child);
+
+    let base_url = format!("http://127.0.0.1:{port}");
+    let client = Client::new();
+    wait_for_http_ok(
+        &client,
+        &format!("{base_url}/rest/health"),
+        &mut guard,
+        Duration::from_secs(10),
+    )
+    .await;
+
+    for ui_route in ["/admin", "/admin/"] {
+        let resp = client.get(format!("{base_url}{ui_route}")).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "route={ui_route}");
     }
 }

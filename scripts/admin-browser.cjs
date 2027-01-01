@@ -19,6 +19,7 @@ async function test() {
   const secret = randomUUID();
   const server = spawn(path.resolve(__dirname,'../target/debug/shlink-rs'),['serve'],{
     cwd:tmpdir(), env:{HOST:host,PORT:String(port),DEFAULT_DOMAIN:domain,INITIAL_API_KEY:secret,
+      WEB_UI_DIR:path.resolve(__dirname,'../web/dist'),
       DB_DRIVER:'sqlite', DB_NAME:':memory:',AUTO_RESOLVE_TITLES:'false',SKIP_INITIAL_GEOLITE_DOWNLOAD:'true'}
   });
   let browser;

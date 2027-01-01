@@ -1,19 +1,15 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-alpine AS web-builder
-WORKDIR /app/web
-RUN corepack enable
-COPY web/package.json web/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
-COPY web/ ./
-RUN pnpm build
-
 FROM rust:bookworm AS rust-builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
-COPY --from=web-builder /app/web/dist ./web/dist
-RUN cargo build --release --locked --bin shlink-rs
+ARG CARGO_FEATURES=""
+RUN if [ -n "$CARGO_FEATURES" ]; then \
+      cargo build --release --locked --bin shlink-rs --features "$CARGO_FEATURES"; \
+    else \
+      cargo build --release --locked --bin shlink-rs; \
+    fi
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \

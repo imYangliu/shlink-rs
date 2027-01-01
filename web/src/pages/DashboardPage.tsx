@@ -1,11 +1,26 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { GlobalVisitsResponse, ShortUrl, TagInfo } from '../api/types';
 import { CopyIcon, ExternalIcon, PlusIcon, QrIcon, RefreshIcon } from '../components/Icons';
-import { QrCodeModal } from '../components/QrCodeModal';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 import { useRouter } from '../router';
 import { copyToClipboard, formatApiError, formatDateTime, formatNumber } from '../utils/format';
+
+const QrCodeModal = lazy(() =>
+  import('../components/QrCodeModal').then((m) => ({ default: m.QrCodeModal })),
+);
+
+function RatioBar({ humans, bots }: { humans: number; bots: number }) {
+  const total = humans + bots;
+  if (total <= 0) return null;
+  const humanPct = Math.round((humans / total) * 100);
+  return (
+    <div className="ratio-bar" aria-hidden="true">
+      <div className="ratio-bar-human" style={{ width: `${humanPct}%` }} />
+      <div className="ratio-bar-bot" style={{ width: `${100 - humanPct}%` }} />
+    </div>
+  );
+}
 
 export function DashboardPage() {
   const { client, health, refreshHealth } = useAuth();
@@ -38,12 +53,12 @@ export function DashboardPage() {
         client.getGlobalVisits(),
         client.listShortUrls({ page: 1, itemsPerPage: 6, orderBy: 'dateCreated-DESC' }),
         client.listTagsStats({ itemsPerPage: 8, orderBy: 'visits-DESC' }),
+        refreshHealth(),
       ]);
       setVisits(visitsRes.visits);
       setRecentUrls(urlsRes.shortUrls.data);
       setTotalUrls(urlsRes.shortUrls.pagination.totalItems);
       setTopTags(tagsRes.tags.data);
-      await refreshHealth();
     } catch (err) {
       setError(formatApiError(err));
     } finally {
@@ -99,7 +114,7 @@ export function DashboardPage() {
           onClick={() => void loadOverview()}
           disabled={loading}
         >
-          <RefreshIcon />
+          <RefreshIcon width={14} height={14} />
           <span>{loading ? 'Refreshing...' : 'Refresh'}</span>
         </button>
       </div>
@@ -113,10 +128,16 @@ export function DashboardPage() {
             {visits ? formatNumber(visits.nonOrphanVisits.total) : '—'}
           </div>
           {visits && (
-            <div className="kpi-sub">
-              {formatNumber(visits.nonOrphanVisits.nonBots)} human ·{' '}
-              {formatNumber(visits.nonOrphanVisits.bots)} bots
-            </div>
+            <>
+              <RatioBar
+                humans={visits.nonOrphanVisits.nonBots}
+                bots={visits.nonOrphanVisits.bots}
+              />
+              <div className="kpi-sub">
+                {formatNumber(visits.nonOrphanVisits.nonBots)} human ·{' '}
+                {formatNumber(visits.nonOrphanVisits.bots)} bots
+              </div>
+            </>
           )}
         </div>
 
@@ -126,10 +147,13 @@ export function DashboardPage() {
             {visits ? formatNumber(visits.orphanVisits.total) : '—'}
           </div>
           {visits && (
-            <div className="kpi-sub">
-              {formatNumber(visits.orphanVisits.nonBots)} human ·{' '}
-              {formatNumber(visits.orphanVisits.bots)} bots
-            </div>
+            <>
+              <RatioBar humans={visits.orphanVisits.nonBots} bots={visits.orphanVisits.bots} />
+              <div className="kpi-sub">
+                {formatNumber(visits.orphanVisits.nonBots)} human ·{' '}
+                {formatNumber(visits.orphanVisits.bots)} bots
+              </div>
+            </>
           )}
         </div>
 
@@ -137,25 +161,21 @@ export function DashboardPage() {
           <div className="kpi-label">Total Short URLs</div>
           <div className="kpi-value">{formatNumber(totalUrls)}</div>
           <div className="kpi-sub">
-            <button
-              type="button"
-              className="link-btn"
-              onClick={() => navigate('/short-urls')}
-            >
-              Manage all short URLs →
+            <button type="button" className="link-btn" onClick={() => navigate('/short-urls')}>
+              Manage short URLs →
             </button>
           </div>
         </div>
 
         <div className="kpi-card">
           <div className="kpi-label">Server Health</div>
-          <div className="kpi-value">
+          <div className="kpi-value" style={{ fontSize: '1.25rem', paddingTop: '0.2rem' }}>
             <span className={`badge ${health?.status === 'pass' ? 'badge-ok' : 'badge-warn'}`}>
               {health?.status?.toUpperCase() ?? 'UNKNOWN'}
             </span>
           </div>
           <div className="kpi-sub">
-            Version {health?.version ?? '—'} ·{' '}
+            Version <span className="mono">{health?.version ?? '—'}</span> ·{' '}
             <button type="button" className="link-btn" onClick={() => navigate('/server')}>
               Server info →
             </button>
@@ -166,14 +186,14 @@ export function DashboardPage() {
       <section className="card">
         <div className="card-header">
           <div>
-            <h2>Quick Shorten URL</h2>
+            <h2>Quick Shorten</h2>
             <p className="muted-text text-sm">Create a short link in one step.</p>
           </div>
         </div>
         <form onSubmit={handleQuickCreate} className="quick-form">
           <input
             type="url"
-            className="input quick-url-input"
+            className="input"
             placeholder="https://example.com/your/long/url"
             value={quickLongUrl}
             onChange={(e) => setQuickLongUrl(e.target.value)}
@@ -194,7 +214,7 @@ export function DashboardPage() {
             onChange={(e) => setQuickTags(e.target.value)}
           />
           <button type="submit" className="btn btn-primary" disabled={creating}>
-            <PlusIcon />
+            <PlusIcon width={14} height={14} />
             <span>{creating ? 'Shortening...' : 'Shorten'}</span>
           </button>
         </form>
@@ -217,7 +237,7 @@ export function DashboardPage() {
                   )
                 }
               >
-                <CopyIcon />
+                <CopyIcon width={13} height={13} />
                 <span>Copy</span>
               </button>
               <button
@@ -225,7 +245,7 @@ export function DashboardPage() {
                 className="btn btn-secondary btn-xs"
                 onClick={() => setQrTarget(quickResult)}
               >
-                <QrIcon />
+                <QrIcon width={13} height={13} />
                 <span>QR</span>
               </button>
             </div>
@@ -234,8 +254,8 @@ export function DashboardPage() {
       </section>
 
       <div className="grid-overview-bottom">
-        <section className="card">
-          <div className="card-header">
+        <section className="card card-flush">
+          <div className="card-header" style={{ padding: '1rem 1.25rem', marginBottom: 0 }}>
             <h2>Recent Short URLs</h2>
             <button
               type="button"
@@ -246,7 +266,7 @@ export function DashboardPage() {
             </button>
           </div>
           {recentUrls.length === 0 ? (
-            <div className="empty-inline">
+            <div className="empty-inline" style={{ padding: '1.25rem' }}>
               {loading ? 'Loading short URLs...' : 'No short URLs created yet.'}
             </div>
           ) : (
@@ -293,7 +313,9 @@ export function DashboardPage() {
                           {formatNumber(item.visitsSummary.total)}
                         </button>
                       </td>
-                      <td className="text-xs muted-text">{formatDateTime(item.dateCreated)}</td>
+                      <td className="text-xs muted-text whitespace-nowrap">
+                        {formatDateTime(item.dateCreated)}
+                      </td>
                       <td className="text-right">
                         <div className="btn-row-end">
                           <button
@@ -302,11 +324,14 @@ export function DashboardPage() {
                             title="Copy short URL"
                             onClick={() =>
                               void copyToClipboard(item.shortUrl).then((ok) =>
-                                notify(ok ? 'Copied short URL' : 'Copy failed', ok ? 'success' : 'error'),
+                                notify(
+                                  ok ? 'Copied short URL' : 'Copy failed',
+                                  ok ? 'success' : 'error',
+                                ),
                               )
                             }
                           >
-                            <CopyIcon />
+                            <CopyIcon width={14} height={14} />
                           </button>
                           <button
                             type="button"
@@ -314,7 +339,7 @@ export function DashboardPage() {
                             title="Preview QR code"
                             onClick={() => setQrTarget(item)}
                           >
-                            <QrIcon />
+                            <QrIcon width={14} height={14} />
                           </button>
                           <a
                             href={item.shortUrl}
@@ -323,7 +348,7 @@ export function DashboardPage() {
                             className="icon-btn"
                             title="Open short URL"
                           >
-                            <ExternalIcon />
+                            <ExternalIcon width={14} height={14} />
                           </a>
                         </div>
                       </td>
@@ -343,7 +368,7 @@ export function DashboardPage() {
               className="btn btn-secondary btn-xs"
               onClick={() => navigate('/tags')}
             >
-              Manage Tags
+              Manage
             </button>
           </div>
           {topTags.length === 0 ? (
@@ -359,8 +384,9 @@ export function DashboardPage() {
                   >
                     {t.tag}
                   </button>
-                  <div className="muted-text text-xs">
-                    {formatNumber(t.shortUrlsCount)} URLs · {formatNumber(t.visitsSummary.total)} visits
+                  <div className="muted-text text-xs tabular">
+                    {formatNumber(t.shortUrlsCount)} URLs · {formatNumber(t.visitsSummary.total)}{' '}
+                    visits
                   </div>
                 </div>
               ))}
@@ -369,12 +395,16 @@ export function DashboardPage() {
         </section>
       </div>
 
-      <QrCodeModal
-        open={Boolean(qrTarget)}
-        client={client}
-        shortUrl={qrTarget}
-        onClose={() => setQrTarget(null)}
-      />
+      {qrTarget && (
+        <Suspense fallback={null}>
+          <QrCodeModal
+            open
+            client={client}
+            shortUrl={qrTarget}
+            onClose={() => setQrTarget(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

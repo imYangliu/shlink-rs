@@ -87,32 +87,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const runScopeInspection = useCallback(
     async (targetClient: ShlinkApiClient, probeTagWrite = false): Promise<KeyScopeReport> => {
-      let currentHealth: HealthResponse | null = null;
-      try {
-        currentHealth = await targetClient.getHealth();
-        if (targetClient === current.current) {
-          setHealth(currentHealth);
-          setHealthError(null);
-        }
-      } catch (err) {
-        if (targetClient === current.current) setHealthError(err instanceof Error ? err.message : 'Health check failed');
-      }
+      // Run health check, API key validation, visits, domains, and optional tag probe concurrently
+      const healthPromise = targetClient
+        .getHealth()
+        .then((h) => {
+          if (targetClient === current.current) {
+            setHealth(h);
+            setHealthError(null);
+          }
+          return h;
+        })
+        .catch((err) => {
+          if (targetClient === current.current) {
+            setHealthError(err instanceof Error ? err.message : 'Health check failed');
+          }
+          return null;
+        });
 
-      // Validate API key using short-urls?itemsPerPage=1 & visits
-      await targetClient.listShortUrls({ itemsPerPage: 1 });
-      const [visitsRes, domainsRes] = await Promise.all([
+      const tagProbePromise = probeTagWrite
+        ? targetClient.probeTagWritePermission().catch(() => null)
+        : Promise.resolve(null);
+
+      const [currentHealth, , visitsRes, domainsRes, tagWriteAllowed] = await Promise.all([
+        healthPromise,
+        targetClient.listShortUrls({ itemsPerPage: 1 }),
         targetClient.getGlobalVisits(),
         targetClient.listDomains(),
+        tagProbePromise,
       ]);
-
-      let tagWriteAllowed: boolean | null = null;
-      if (probeTagWrite) {
-        try {
-          tagWriteAllowed = await targetClient.probeTagWritePermission();
-        } catch {
-          tagWriteAllowed = null;
-        }
-      }
 
       const domainItems = domainsRes.domains.data;
       const accessibleDomains = domainItems.map((d) => d.domain);

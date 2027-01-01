@@ -12,6 +12,10 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+default = []
+embedded-ui = ["shlink-rest/embedded-ui"]
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true

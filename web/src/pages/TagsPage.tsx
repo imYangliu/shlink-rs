@@ -210,7 +210,7 @@ export function TagsPage() {
 
       {error && <div className="alert alert-error">{error}</div>}
 
-      <section className="card">
+      <section className="card card-flush">
         {tags.length === 0 ? (
           <div className="empty-state-box">
             <p className="muted-text">{loading ? 'Loading tags...' : 'No tags found.'}</p>

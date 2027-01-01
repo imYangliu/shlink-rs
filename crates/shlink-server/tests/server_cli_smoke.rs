@@ -183,15 +183,13 @@ async fn serve_migrates_fresh_db_seeds_initial_key_and_serves_http() {
         .expect("request /rest/v3/short-urls");
     assert_eq!(short_urls_resp.status(), reqwest::StatusCode::OK);
 
-    // Verify embedded admin UI is served
+    // Verify Web UI is disabled by default (decoupled binary)
     let admin_resp = client
         .get(format!("http://127.0.0.1:{port}/admin/"))
         .send()
         .await
         .expect("request /admin/");
-    assert_eq!(admin_resp.status(), reqwest::StatusCode::OK);
-    let admin_body = admin_resp.text().await.unwrap();
-    assert!(admin_body.contains("<html"));
+    assert_eq!(admin_resp.status(), reqwest::StatusCode::NOT_FOUND);
 
     // Verify graceful SIGTERM shutdown on Unix
     #[cfg(unix)]
