@@ -52,6 +52,10 @@ pub struct ImportedRedirectRule {
     pub conditions: Vec<ImportedRedirectCondition>,
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedVisit {
@@ -60,6 +64,12 @@ pub struct ImportedVisit {
     #[serde(with = "atom_date")]
     pub date: DateTime<Utc>,
     pub location: Option<VisitLocationDto>,
+    #[serde(default)]
+    pub potential_bot: Option<bool>,
+    #[serde(default)]
+    pub visited_url: Option<String>,
+    #[serde(default)]
+    pub redirect_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,6 +83,19 @@ pub struct ImportedOrphanVisit {
     pub visited_url: Option<String>,
     #[serde(rename = "type")]
     pub orphan_type: OrphanVisitType,
+    #[serde(default)]
+    pub potential_bot: Option<bool>,
+    #[serde(default)]
+    pub redirect_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedDomainRedirects {
+    pub domain: String,
+    pub base_url_redirect: Option<String>,
+    pub regular_404_redirect: Option<String>,
+    pub invalid_short_url_redirect: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +112,10 @@ pub struct ImportedShortUrl {
     pub meta: ImportedShortUrlMeta,
     pub visits: Vec<ImportedVisit>,
     pub redirect_rules: Vec<ImportedRedirectRule>,
+    #[serde(default)]
+    pub crawlable: bool,
+    #[serde(default = "default_true")]
+    pub forward_query: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -96,6 +123,8 @@ pub struct ImportedShortUrl {
 pub struct ImportResult {
     pub shlink_urls: Vec<ImportedShortUrl>,
     pub orphan_visits: Vec<ImportedOrphanVisit>,
+    #[serde(default)]
+    pub domains: Vec<ImportedDomainRedirects>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

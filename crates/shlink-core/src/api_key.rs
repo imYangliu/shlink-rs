@@ -181,6 +181,32 @@ impl ApiKeyMeta {
         let hashed_key = hash_api_key(&resolved_key);
         Self { raw_key: resolved_key, hashed_key, name: resolved_name, expiration_date, roles }
     }
+
+    /// Build `ApiKeyMeta` from a pre-computed 64-char SHA-256 hex digest (for importing existing keys).
+    pub fn from_hashed_key(
+        hashed_key: &str,
+        name: Option<String>,
+        expiration_date: Option<DateTime<Utc>>,
+        roles: Vec<RoleDefinition>,
+    ) -> Result<Self, crate::error::CoreError> {
+        let normalized = hashed_key.trim().to_ascii_lowercase();
+        if normalized.len() != 64 || !normalized.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(crate::error::CoreError::InvalidArgument(
+                "key-hash must be a 64-character hex SHA-256 digest".to_string(),
+            ));
+        }
+        let resolved_name = match name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+            Some(n) if n != normalized && hash_api_key(&n) != normalized => n,
+            _ => format!("imported-{}", &normalized[..12]),
+        };
+        Ok(Self {
+            raw_key: String::new(),
+            hashed_key: normalized,
+            name: resolved_name,
+            expiration_date,
+            roles,
+        })
+    }
 }
 
 #[cfg(test)]

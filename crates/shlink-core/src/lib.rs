@@ -34,8 +34,9 @@ pub use domain::{
 };
 pub use error::{CoreError, CoreResult, ProblemDetails};
 pub use importer::{
-    ImportParams, ImportResult, ImportSource, ImportedOrphanVisit, ImportedRedirectCondition,
-    ImportedRedirectRule, ImportedShortUrl, ImportedShortUrlMeta, ImportedVisit,
+    ImportParams, ImportResult, ImportSource, ImportedDomainRedirects, ImportedOrphanVisit,
+    ImportedRedirectCondition, ImportedRedirectRule, ImportedShortUrl, ImportedShortUrlMeta,
+    ImportedVisit,
 };
 pub use ip::{
     LOCALHOST_IPV4, LOCALHOST_IPV6, anonymize_ip, ip_matches_groups, ip_matches_pattern,

@@ -152,6 +152,8 @@ fn parses_all_34_subcommands_and_help() {
                         author_only: true,
                         domain_only: Some(d),
                         no_orphan_visits: true,
+                        key: None,
+                        key_hash: None,
                     } if n == "ci" && d == "s.test"
                 )
             },
@@ -376,6 +378,7 @@ fn parses_all_34_subcommands_and_help() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn db_lifecycle_and_api_keys_e2e_against_sqlite_file() {
     let dir = TempDirGuard::new("shlink_cli_db_e2e");
     let db_file = dir.path().join("nested").join("shlink.sqlite");
@@ -414,6 +417,8 @@ async fn db_lifecycle_and_api_keys_e2e_against_sqlite_file() {
             author_only: true,
             domain_only: Some("links.test".to_string()),
             no_orphan_visits: true,
+            key: None,
+            key_hash: None,
         },
         &cfg,
         &mut out,
@@ -426,6 +431,51 @@ async fn db_lifecycle_and_api_keys_e2e_against_sqlite_file() {
     assert!(gen_out.contains("DOMAIN_SPECIFIC"));
     assert!(gen_out.contains("NO_ORPHAN_VISITS"));
 
+    // Explicit plaintext --key and pre-hashed --key-hash
+    out.clear();
+    execute_command_with_output(
+        Commands::ApiKeyGenerate {
+            name: Some("explicit-key".to_string()),
+            expiration_date: None,
+            author_only: false,
+            domain_only: None,
+            no_orphan_visits: false,
+            key: Some("my-custom-key-123".to_string()),
+            key_hash: None,
+        },
+        &cfg,
+        &mut out,
+    )
+    .await
+    .unwrap();
+    assert!(String::from_utf8(out.clone()).unwrap().contains("my-custom-key-123"));
+
+    out.clear();
+    let sample_hash = shlink_core::hash_api_key("imported-raw-secret");
+    execute_command_with_output(
+        Commands::ApiKeyGenerate {
+            name: Some("hashed-key".to_string()),
+            expiration_date: None,
+            author_only: false,
+            domain_only: None,
+            no_orphan_visits: false,
+            key: None,
+            key_hash: Some(sample_hash.clone()),
+        },
+        &cfg,
+        &mut out,
+    )
+    .await
+    .unwrap();
+    assert!(
+        String::from_utf8(out.clone())
+            .unwrap()
+            .contains("Imported API key hash for \"hashed-key\"")
+    );
+    let verify_pool = DatabasePool::connect(&cfg.db).await.unwrap();
+    assert!(verify_pool.api_keys().find_by_raw_key("my-custom-key-123").await.unwrap().is_some());
+    assert!(verify_pool.api_keys().find_by_raw_key("imported-raw-secret").await.unwrap().is_some());
+
     // Cannot assign domain-only to default_domain -> exit code 2
     let err = execute_command_with_output(
         Commands::ApiKeyGenerate {
@@ -434,6 +484,8 @@ async fn db_lifecycle_and_api_keys_e2e_against_sqlite_file() {
             author_only: false,
             domain_only: Some(cfg.default_domain.clone()),
             no_orphan_visits: false,
+            key: None,
+            key_hash: None,
         },
         &cfg,
         &mut out,
@@ -989,6 +1041,7 @@ async fn import_shlink_csv_bitly_yourls_and_remote_url_are_idempotent() {
             file: Some(shlink_json_path.to_string_lossy().to_string()),
             url: None,
             token: None,
+            api_key: None,
             import_short_codes: true,
             import_visits: true,
             import_orphan_visits: true,
@@ -1012,6 +1065,7 @@ async fn import_shlink_csv_bitly_yourls_and_remote_url_are_idempotent() {
             file: Some(shlink_json_path.to_string_lossy().to_string()),
             url: None,
             token: None,
+            api_key: None,
             import_short_codes: true,
             import_visits: true,
             import_orphan_visits: true,
@@ -1036,6 +1090,7 @@ async fn import_shlink_csv_bitly_yourls_and_remote_url_are_idempotent() {
             file: Some(csv_path.to_string_lossy().to_string()),
             url: None,
             token: None,
+            api_key: None,
             import_short_codes: true,
             import_visits: false,
             import_orphan_visits: false,
@@ -1084,6 +1139,7 @@ async fn import_shlink_csv_bitly_yourls_and_remote_url_are_idempotent() {
             file: None,
             url: Some(format!("http://{addr}/bitly.json")),
             token: Some("tok123".to_string()),
+            api_key: None,
             import_short_codes: true,
             import_visits: false,
             import_orphan_visits: false,
@@ -1115,6 +1171,7 @@ async fn import_shlink_csv_bitly_yourls_and_remote_url_are_idempotent() {
             file: Some(yourls_path.to_string_lossy().to_string()),
             url: None,
             token: None,
+            api_key: None,
             import_short_codes: true,
             import_visits: false,
             import_orphan_visits: false,
@@ -1144,6 +1201,7 @@ async fn import_shlink_csv_bitly_yourls_and_remote_url_are_idempotent() {
                 file: Some(no_code_csv.to_string_lossy().to_string()),
                 url: None,
                 token: None,
+                api_key: None,
                 import_short_codes: false,
                 import_visits: false,
                 import_orphan_visits: false,

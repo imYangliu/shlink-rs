@@ -1,0 +1,50 @@
+# Production-grade single-container SQLite deployment for Shlink-RS.
+#
+# Quick start:
+#   mkdir -p data && chown 1000:1000 data
+#   SHLINK_DOMAIN=s.example.com INITIAL_API_KEY=change-me docker compose -f docker-compose.sqlite.yml up -d
+#
+# SQLite runs in WAL mode with tuned cache/mmap/busy_timeout and checkpoints
+# cleanly on SIGTERM (stop_grace_period: 35s allows in-flight webhooks to drain).
+
+services:
+  shlink-rs:
+    image: ghcr.io/imyangliu/shlink-rs:latest
+    container_name: shlink-rs
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${SHLINK_LISTEN_PORT:-8080}:8080"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      DEFAULT_DOMAIN: ${SHLINK_DOMAIN:?Set SHLINK_DOMAIN (e.g. s.example.com)}
+      IS_HTTPS_ENABLED: ${IS_HTTPS_ENABLED:-true}
+      EMBEDDED_WEB_UI_ENABLED: ${EMBEDDED_WEB_UI_ENABLED:-true}
+      # Production SQLite (WAL + NORMAL sync + 16 MiB cache + 128 MiB mmap + auto-checkpoint on shutdown)
+      DB_DRIVER: sqlite
+      DB_NAME: /home/shlink/data/shlink.sqlite
+      # Reverse proxy trust list (adjust to match your nginx/caddy/traefik/docker bridge peer)
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.0/8,::1,172.16.0.0/12}
+      # Optional MaxMind GeoLite2 license key for IP geolocation
+      GEOLITE_LICENSE_KEY: ${GEOLITE_LICENSE_KEY:-}
+      # Keep orphan visit tracking enabled to inspect base URL / invalid code / 404 probes
+      TRACK_ORPHAN_VISITS: ${TRACK_ORPHAN_VISITS:-true}
+      ANONYMIZE_REMOTE_ADDR: ${ANONYMIZE_REMOTE_ADDR:-true}
+      LOGS_FORMAT: ${LOGS_FORMAT:-json}
+      RUST_LOG: ${RUST_LOG:-info}
+      # Uncomment for first-time initialization only; remove once keys exist:
+      # INITIAL_API_KEY: ${INITIAL_API_KEY:-}
+    volumes:
+      - ./data:/home/shlink/data
+    stop_grace_period: 35s
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/shlink-rs", "db:ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

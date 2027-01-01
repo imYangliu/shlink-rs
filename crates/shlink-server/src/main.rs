@@ -94,6 +94,7 @@ async fn run_server(config: Arc<AppConfig>) -> anyhow::Result<()> {
         db.short_urls().check_loose_codes().await?;
     }
     let state = AppState::new(Arc::clone(&config), db);
+    let shutdown_db = state.db.clone();
     geolite::spawn_initial_geolite_download(state.clone());
 
     let app = build_router(state);
@@ -113,6 +114,7 @@ async fn run_server(config: Arc<AppConfig>) -> anyhow::Result<()> {
         .await?;
 
     shlink_rest::db_exec::drain().await;
+    shutdown_db.close().await;
     Ok(())
 }
 

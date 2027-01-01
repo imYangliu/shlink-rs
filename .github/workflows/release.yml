@@ -118,6 +118,7 @@ jobs:
           cp target/release/shlink-rs dist/pkg/shlink-rs
           cp LICENSE README.md .env.example dist/pkg/
           [[ -f README.zh-CN.md ]] && cp README.zh-CN.md dist/pkg/ || true
+          [[ -f docker-compose.sqlite.yml ]] && cp docker-compose.sqlite.yml dist/pkg/ || true
           tar -C dist/pkg -czf "dist/shlink-rs-${TAG}-linux-${ARCH}.tar.gz" .
           (cd dist && sha256sum "shlink-rs-${TAG}-linux-${ARCH}.tar.gz" > "shlink-rs-${TAG}-linux-${ARCH}.tar.gz.sha256")
           ls -lh dist/

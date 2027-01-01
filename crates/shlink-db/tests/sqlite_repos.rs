@@ -112,7 +112,8 @@ async fn migrations_are_idempotent_and_seed_initial_api_key() {
         vec![
             "0001_initial_schema".to_string(),
             "0002_mssql_nvarchar_max".to_string(),
-            "0003_import_visits".to_string()
+            "0003_import_visits".to_string(),
+            "0004_visits_indexes".to_string(),
         ]
     );
 }
@@ -964,15 +965,21 @@ async fn redirect_rules_tags_visits_domains_and_geolocation() {
             long_url: "https://example.com".to_string(),
             conditions: vec![],
         }],
+        crawlable: true,
+        forward_query: false,
     };
     let created_imp =
         su_repo.create_imported(&imported, ShortUrlMode::Strict).await.expect("create imported");
+    assert!(created_imp.crawlable);
+    assert!(!created_imp.forward_query);
     let found_imp = su_repo
         .find_by_imported_url("bitly", "bit123", None)
         .await
         .expect("find imported")
         .expect("found imported");
     assert_eq!(found_imp.id, created_imp.id);
+    assert!(found_imp.crawlable);
+    assert!(!found_imp.forward_query);
 
     // GeolocationUpdateRepo
     let started =

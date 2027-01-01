@@ -155,7 +155,11 @@ impl DatabasePool {
                     opts = opts
                         .journal_mode(SqliteJournalMode::Wal)
                         .synchronous(SqliteSynchronous::Normal)
-                        .busy_timeout(Duration::from_secs(10));
+                        .busy_timeout(Duration::from_secs(15))
+                        .pragma("temp_store", "MEMORY")
+                        .pragma("cache_size", "-16384")
+                        .pragma("mmap_size", "134217728")
+                        .pragma("journal_size_limit", "67108864");
                 }
                 let max_conns = if is_memory { 1 } else { 5 };
                 let pool =
@@ -272,6 +276,23 @@ impl DatabasePool {
             }
         }
         Ok(())
+    }
+
+    /// Gracefully checkpoint (for SQLite WAL) and close the underlying connection pool.
+    pub async fn close(&self) {
+        match self {
+            Self::Sqlite(pool) => {
+                if let Ok(mut conn) = pool.acquire().await {
+                    let _ =
+                        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&mut *conn).await;
+                    let _ = sqlx::query("PRAGMA optimize").execute(&mut *conn).await;
+                }
+                pool.close().await;
+            }
+            Self::Postgres(pool) => pool.close().await,
+            Self::Mysql(pool) | Self::Maria(pool) => pool.close().await,
+            Self::Mssql(_) => {}
+        }
     }
 }
 

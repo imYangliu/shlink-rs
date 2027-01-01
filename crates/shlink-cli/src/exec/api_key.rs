@@ -18,6 +18,8 @@ pub async fn run_generate<W: Write>(
     author_only: bool,
     domain_only: Option<String>,
     no_orphan_visits: bool,
+    key: Option<String>,
+    key_hash: Option<String>,
 ) -> Result<(), CliError> {
     let parsed_exp = parse_optional_date(expiration_date.as_deref(), "--expiration-date")?;
     let mut roles = Vec::new();
@@ -42,10 +44,32 @@ pub async fn run_generate<W: Write>(
         roles.push(RoleDefinition::no_orphan_visits());
     }
 
-    let meta = ApiKeyMeta::from_params(None, name, parsed_exp, roles);
+    let (meta, is_hashed_import) = if let Some(raw_hash) = key_hash {
+        (ApiKeyMeta::from_hashed_key(&raw_hash, name, parsed_exp, roles)?, true)
+    } else {
+        let explicit_key = match key {
+            Some(k) => {
+                let trimmed = k.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(CliError::InvalidInput("--key cannot be empty".to_string()));
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+        (ApiKeyMeta::from_params(explicit_key, name, parsed_exp, roles), false)
+    };
     let created = pool.api_keys().create(&meta).await?;
 
-    writeln!(io.out, "Generated API key: \"{}\"", meta.raw_key)?;
+    if is_hashed_import {
+        writeln!(
+            io.out,
+            "Imported API key hash for \"{}\"",
+            created.name.as_deref().unwrap_or("-")
+        )?;
+    } else {
+        writeln!(io.out, "Generated API key: \"{}\"", meta.raw_key)?;
+    }
 
     if !created.is_admin() {
         let rows = created

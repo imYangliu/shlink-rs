@@ -71,6 +71,130 @@ impl VisitRepo {
     ) -> DbResult<bool> {
         self.insert_visit(input, Some(fingerprint)).await.map(|id| id.is_some())
     }
+
+    /// Import a batch of visits idempotently in chunked transactions (up to 500 visits per tx),
+    /// aggregating visit counter deltas per `(short_url_id, potential_bot)` at the end of each chunk.
+    #[allow(clippy::too_many_lines)]
+    pub async fn import_visits_batch(&self, items: &[(RecordVisitInput, String)]) -> DbResult<u64> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+
+        let mut total_imported = 0_u64;
+        for chunk in items.chunks(500) {
+            let mut tx = self.pool.begin_tx().await?;
+
+            // Acquire link-level lock once per distinct target in this chunk (keeping deterministic order).
+            let mut lock_keys: std::collections::BTreeSet<Option<i64>> =
+                std::collections::BTreeSet::new();
+            for (input, _) in chunk {
+                lock_keys.insert(input.short_url_id);
+            }
+            for key in lock_keys {
+                tx.lock_link(key).await?;
+            }
+
+            let mut count_deltas: std::collections::BTreeMap<(Option<i64>, bool), i64> =
+                std::collections::BTreeMap::new();
+
+            for (input, fingerprint) in chunk {
+                let mut q = Query::select();
+                q.column(Alias::new("visit_id"))
+                    .from(Alias::new("import_visits"))
+                    .and_where(Expr::col(Alias::new("fingerprint")).eq(fingerprint.as_str()));
+                if tx
+                    .select_optional(
+                        &q,
+                        "SELECT visit_id FROM import_visits WHERE fingerprint=@P1",
+                        &[MssqlParam::String(fingerprint.clone())],
+                    )
+                    .await?
+                    .is_some()
+                {
+                    continue;
+                }
+
+                let location_id = match input.visitor.geolocation.as_ref() {
+                    Some(loc) => Some(insert_visit_location_tx(&mut tx, loc).await?),
+                    None => None,
+                };
+
+                let visit_date = to_naive_utc(input.date);
+                let mut ins_visit = Query::insert();
+                ins_visit
+                    .into_table(Alias::new("visits"))
+                    .columns([
+                        Alias::new("referer"),
+                        Alias::new("date"),
+                        Alias::new("remote_addr"),
+                        Alias::new("user_agent"),
+                        Alias::new("short_url_id"),
+                        Alias::new("visit_location_id"),
+                        Alias::new("visited_url"),
+                        Alias::new("type"),
+                        Alias::new("potential_bot"),
+                        Alias::new("redirect_url"),
+                    ])
+                    .values_panic([
+                        Some(input.visitor.referer.clone()).into(),
+                        visit_date.into(),
+                        input.visitor.remote_address.clone().into(),
+                        Some(input.visitor.user_agent.clone()).into(),
+                        input.short_url_id.into(),
+                        location_id.into(),
+                        Some(input.visitor.visited_url.clone()).into(),
+                        input.visit_type.as_str().into(),
+                        input.visitor.potential_bot.into(),
+                        input.visitor.redirect_url.clone().into(),
+                    ]);
+
+                let mssql_visit_sql = "INSERT INTO visits (referer, [date], remote_addr, user_agent, short_url_id, visit_location_id, visited_url, [type], potential_bot, redirect_url) OUTPUT INSERTED.id VALUES (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, @P10)";
+                let mssql_visit_params = [
+                    MssqlParam::OptString(Some(input.visitor.referer.clone())),
+                    MssqlParam::DateTime(visit_date),
+                    MssqlParam::OptString(input.visitor.remote_address.clone()),
+                    MssqlParam::OptString(Some(input.visitor.user_agent.clone())),
+                    MssqlParam::OptI64(input.short_url_id),
+                    MssqlParam::OptI64(location_id),
+                    MssqlParam::OptString(Some(input.visitor.visited_url.clone())),
+                    MssqlParam::String(input.visit_type.as_str().to_string()),
+                    MssqlParam::Bool(input.visitor.potential_bot),
+                    MssqlParam::OptString(input.visitor.redirect_url.clone()),
+                ];
+
+                let visit_id = tx
+                    .insert_returning_id(&ins_visit, mssql_visit_sql, &mssql_visit_params)
+                    .await?;
+
+                let mut ins_fp = Query::insert();
+                ins_fp
+                    .into_table(Alias::new("import_visits"))
+                    .columns([Alias::new("fingerprint"), Alias::new("visit_id")])
+                    .values_panic([fingerprint.as_str().into(), visit_id.into()]);
+                tx.insert(
+                    &ins_fp,
+                    "INSERT INTO import_visits(fingerprint,visit_id) VALUES (@P1,@P2)",
+                    &[MssqlParam::String(fingerprint.clone()), MssqlParam::I64(visit_id)],
+                )
+                .await?;
+
+                *count_deltas
+                    .entry((input.short_url_id, input.visitor.potential_bot))
+                    .or_insert(0) += 1;
+                total_imported += 1;
+            }
+
+            for ((short_url_id, potential_bot), delta) in count_deltas {
+                let slot_id: i32 = rand::thread_rng().gen_range(1..=100);
+                upsert_visit_count_by_tx(&mut tx, short_url_id, potential_bot, slot_id, delta)
+                    .await?;
+            }
+
+            tx.commit().await?;
+        }
+
+        Ok(total_imported)
+    }
     async fn insert_visit(
         &self,
         input: &RecordVisitInput,
@@ -1159,89 +1283,109 @@ async fn upsert_visit_count_tx(
     potential_bot: bool,
     slot_id: i32,
 ) -> DbResult<()> {
+    upsert_visit_count_by_tx(tx, short_url_id, potential_bot, slot_id, 1).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn upsert_visit_count_by_tx(
+    tx: &mut DbTx<'_>,
+    short_url_id: Option<i64>,
+    potential_bot: bool,
+    slot_id: i32,
+    delta: i64,
+) -> DbResult<()> {
+    if delta <= 0 {
+        return Ok(());
+    }
     match (tx, short_url_id) {
         (DbTx::Sqlite { tx: t, .. }, Some(su_id)) => {
             sqlx::query(
                 "INSERT INTO short_url_visits_counts (short_url_id, potential_bot, slot_id, count)
-                 VALUES (?, ?, ?, 1)
+                 VALUES (?, ?, ?, ?)
                  ON CONFLICT (short_url_id, potential_bot, slot_id)
-                 DO UPDATE SET count = short_url_visits_counts.count + 1",
+                 DO UPDATE SET count = short_url_visits_counts.count + excluded.count",
             )
             .bind(su_id)
             .bind(potential_bot)
             .bind(slot_id)
+            .bind(delta)
             .execute(&mut **t)
             .await?;
         }
         (DbTx::Sqlite { tx: t, .. }, None) => {
             sqlx::query(
                 "INSERT INTO orphan_visits_counts (potential_bot, slot_id, count)
-                 VALUES (?, ?, 1)
+                 VALUES (?, ?, ?)
                  ON CONFLICT (potential_bot, slot_id)
-                 DO UPDATE SET count = orphan_visits_counts.count + 1",
+                 DO UPDATE SET count = orphan_visits_counts.count + excluded.count",
             )
             .bind(potential_bot)
             .bind(slot_id)
+            .bind(delta)
             .execute(&mut **t)
             .await?;
         }
         (DbTx::Postgres(t), Some(su_id)) => {
             sqlx::query(
                 "INSERT INTO short_url_visits_counts (short_url_id, potential_bot, slot_id, count)
-                 VALUES ($1, $2, $3, 1)
+                 VALUES ($1, $2, $3, $4)
                  ON CONFLICT (short_url_id, potential_bot, slot_id)
-                 DO UPDATE SET count = short_url_visits_counts.count + 1",
+                 DO UPDATE SET count = short_url_visits_counts.count + EXCLUDED.count",
             )
             .bind(su_id)
             .bind(potential_bot)
             .bind(slot_id)
+            .bind(delta)
             .execute(&mut **t)
             .await?;
         }
         (DbTx::Postgres(t), None) => {
             sqlx::query(
                 "INSERT INTO orphan_visits_counts (potential_bot, slot_id, count)
-                 VALUES ($1, $2, 1)
+                 VALUES ($1, $2, $3)
                  ON CONFLICT (potential_bot, slot_id)
-                 DO UPDATE SET count = orphan_visits_counts.count + 1",
+                 DO UPDATE SET count = orphan_visits_counts.count + EXCLUDED.count",
             )
             .bind(potential_bot)
             .bind(slot_id)
+            .bind(delta)
             .execute(&mut **t)
             .await?;
         }
         (DbTx::Mysql(t), Some(su_id)) => {
             sqlx::query(
                 "INSERT INTO short_url_visits_counts (short_url_id, potential_bot, slot_id, count)
-                 VALUES (?, ?, ?, 1)
-                 ON DUPLICATE KEY UPDATE count = count + 1",
+                 VALUES (?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE count = count + VALUES(count)",
             )
             .bind(su_id)
             .bind(potential_bot)
             .bind(slot_id)
+            .bind(delta)
             .execute(&mut **t)
             .await?;
         }
         (DbTx::Mysql(t), None) => {
             sqlx::query(
                 "INSERT INTO orphan_visits_counts (potential_bot, slot_id, count)
-                 VALUES (?, ?, 1)
-                 ON DUPLICATE KEY UPDATE count = count + 1",
+                 VALUES (?, ?, ?)
+                 ON DUPLICATE KEY UPDATE count = count + VALUES(count)",
             )
             .bind(potential_bot)
             .bind(slot_id)
+            .bind(delta)
             .execute(&mut **t)
             .await?;
         }
         (DbTx::Mssql(conn), Some(su_id)) => {
             let sql = "MERGE INTO short_url_visits_counts WITH (HOLDLOCK) AS target
-                USING (SELECT @P1 AS short_url_id, @P2 AS potential_bot, @P3 AS slot_id) AS src
+                USING (SELECT @P1 AS short_url_id, @P2 AS potential_bot, @P3 AS slot_id, @P4 AS delta) AS src
                 ON target.short_url_id = src.short_url_id
                    AND target.potential_bot = src.potential_bot
                    AND target.slot_id = src.slot_id
-                WHEN MATCHED THEN UPDATE SET target.[count] = target.[count] + 1
+                WHEN MATCHED THEN UPDATE SET target.[count] = target.[count] + src.delta
                 WHEN NOT MATCHED THEN INSERT (short_url_id, potential_bot, slot_id, [count])
-                    VALUES (src.short_url_id, src.potential_bot, src.slot_id, 1);";
+                    VALUES (src.short_url_id, src.potential_bot, src.slot_id, src.delta);";
             mssql_execute(
                 conn,
                 sql,
@@ -1249,20 +1393,29 @@ async fn upsert_visit_count_tx(
                     MssqlParam::I64(su_id),
                     MssqlParam::Bool(potential_bot),
                     MssqlParam::I32(slot_id),
+                    MssqlParam::I64(delta),
                 ],
             )
             .await?;
         }
         (DbTx::Mssql(conn), None) => {
             let sql = "MERGE INTO orphan_visits_counts WITH (HOLDLOCK) AS target
-                USING (SELECT @P1 AS potential_bot, @P2 AS slot_id) AS src
+                USING (SELECT @P1 AS potential_bot, @P2 AS slot_id, @P3 AS delta) AS src
                 ON target.potential_bot = src.potential_bot
                    AND target.slot_id = src.slot_id
-                WHEN MATCHED THEN UPDATE SET target.[count] = target.[count] + 1
+                WHEN MATCHED THEN UPDATE SET target.[count] = target.[count] + src.delta
                 WHEN NOT MATCHED THEN INSERT (potential_bot, slot_id, [count])
-                    VALUES (src.potential_bot, src.slot_id, 1);";
-            mssql_execute(conn, sql, &[MssqlParam::Bool(potential_bot), MssqlParam::I32(slot_id)])
-                .await?;
+                    VALUES (src.potential_bot, src.slot_id, src.delta);";
+            mssql_execute(
+                conn,
+                sql,
+                &[
+                    MssqlParam::Bool(potential_bot),
+                    MssqlParam::I32(slot_id),
+                    MssqlParam::I64(delta),
+                ],
+            )
+            .await?;
         }
     }
     Ok(())

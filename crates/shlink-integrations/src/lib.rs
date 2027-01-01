@@ -22,8 +22,9 @@ pub use geoip::{
     evaluate_geolite_update_decision, extract_mmdb_from_tar_gz,
 };
 pub use importers::{
-    fetch_import_content, import_from_bitly_csv, import_from_bitly_json, import_from_csv,
-    import_from_shlink_json, import_from_yourls_csv, import_from_yourls_json, parse_import,
+    LiveShlinkShortUrl, ShlinkRestImportClient, fetch_import_content, import_from_bitly_csv,
+    import_from_bitly_json, import_from_csv, import_from_shlink_json, import_from_yourls_csv,
+    import_from_yourls_json, parse_import,
 };
 pub use matomo::{MatomoBatchResult, MatomoClient, MatomoVisitData};
 pub use mercure::{

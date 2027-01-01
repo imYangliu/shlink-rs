@@ -92,6 +92,8 @@ pub async fn execute_with_pool_io<W: Write>(
             author_only,
             domain_only,
             no_orphan_visits,
+            key,
+            key_hash,
         } => {
             api_key::run_generate(
                 pool,
@@ -102,6 +104,8 @@ pub async fn execute_with_pool_io<W: Write>(
                 author_only,
                 domain_only,
                 no_orphan_visits,
+                key,
+                key_hash,
             )
             .await
         }
@@ -257,6 +261,7 @@ pub async fn execute_with_pool_io<W: Write>(
             file,
             url,
             token,
+            api_key,
             import_short_codes,
             import_visits,
             import_orphan_visits,
@@ -269,6 +274,7 @@ pub async fn execute_with_pool_io<W: Write>(
                 file,
                 url,
                 token,
+                api_key,
                 import_short_codes,
                 import_visits,
                 import_orphan_visits,

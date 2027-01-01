@@ -5,8 +5,9 @@ use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 use shlink_core::importer::{
-    ImportResult, ImportSource, ImportedOrphanVisit, ImportedRedirectCondition,
-    ImportedRedirectRule, ImportedShortUrl, ImportedShortUrlMeta, ImportedVisit,
+    ImportResult, ImportSource, ImportedDomainRedirects, ImportedOrphanVisit,
+    ImportedRedirectCondition, ImportedRedirectRule, ImportedShortUrl, ImportedShortUrlMeta,
+    ImportedVisit,
 };
 use shlink_core::redirect_rule::RedirectConditionType;
 use shlink_core::serde_dates::parse_iso_datetime;
@@ -185,6 +186,8 @@ impl CsvColumns {
             },
             visits: Vec::new(),
             redirect_rules: Vec::new(),
+            crawlable: false,
+            forward_query: true,
         })
     }
 }
@@ -218,10 +221,10 @@ pub fn import_from_csv(data: &str) -> IntegrationResult<ImportResult> {
         }
     }
 
-    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new() })
+    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new(), domains: Vec::new() })
 }
 
-/// Parse an official Shlink JSON export (short URLs, tags, redirect rules, visits, and orphan visits).
+/// Parse an official Shlink JSON export (short URLs, tags, redirect rules, visits, orphan visits, and domain redirects).
 pub fn import_from_shlink_json(data: &str) -> IntegrationResult<ImportResult> {
     let cleaned = clean_import_input(data);
     if cleaned.is_empty() {
@@ -231,8 +234,8 @@ pub fn import_from_shlink_json(data: &str) -> IntegrationResult<ImportResult> {
     let root: Value = serde_json::from_str(cleaned)
         .map_err(|e| IntegrationError::Importer(format!("invalid Shlink JSON: {e}")))?;
 
-    let (raw_urls, raw_orphans) = match root {
-        Value::Array(arr) => (arr, Vec::new()),
+    let (raw_urls, raw_orphans, raw_domains) = match root {
+        Value::Array(arr) => (arr, Vec::new(), Vec::new()),
         Value::Object(mut obj) => {
             let extract = |v: Value| match v {
                 Value::Array(a) => Ok(a),
@@ -247,12 +250,14 @@ pub fn import_from_shlink_json(data: &str) -> IntegrationResult<ImportResult> {
                 .or_else(|| obj.remove("shlinkUrls"))
                 .or_else(|| obj.remove("urls"));
             let visits = obj.remove("orphanVisits");
-            if links.is_none() && visits.is_none() {
+            let domains = obj.remove("domains");
+            if links.is_none() && visits.is_none() && domains.is_none() {
                 return Err(IntegrationError::Importer("Unrecognized Shlink export".into()));
             }
             let urls = links.map(extract).transpose()?.unwrap_or_default();
             let orphans = visits.map(extract).transpose()?.unwrap_or_default();
-            (urls, orphans)
+            let doms = domains.map(extract).transpose()?.unwrap_or_default();
+            (urls, orphans, doms)
         }
         _ => {
             return Err(IntegrationError::Importer(
@@ -271,8 +276,9 @@ pub fn import_from_shlink_json(data: &str) -> IntegrationResult<ImportResult> {
         .into_iter()
         .map(parse_shlink_orphan_item)
         .collect::<IntegrationResult<Vec<_>>>()?;
+    let domains = raw_domains.iter().filter_map(parse_shlink_domain_item).collect::<Vec<_>>();
 
-    Ok(ImportResult { shlink_urls, orphan_visits })
+    Ok(ImportResult { shlink_urls, orphan_visits, domains })
 }
 
 fn parse_shlink_url_item(item: Value) -> IntegrationResult<Option<ImportedShortUrl>> {
@@ -315,6 +321,9 @@ fn parse_shlink_url_item(item: Value) -> IntegrationResult<Option<ImportedShortU
             user_agent: v.user_agent.unwrap_or_default(),
             date: v.date.as_deref().and_then(parse_flexible_datetime).unwrap_or_else(Utc::now),
             location: v.visit_location.or(v.location).map(Into::into),
+            potential_bot: v.potential_bot,
+            visited_url: v.visited_url,
+            redirect_url: v.redirect_url,
         })
         .collect();
 
@@ -362,6 +371,8 @@ fn parse_shlink_url_item(item: Value) -> IntegrationResult<Option<ImportedShortU
         meta: ImportedShortUrlMeta { valid_since, valid_until, max_visits },
         visits,
         redirect_rules,
+        crawlable: parsed.crawlable,
+        forward_query: parsed.forward_query.unwrap_or(true),
     }))
 }
 
@@ -384,6 +395,41 @@ fn parse_shlink_orphan_item(item: Value) -> IntegrationResult<ImportedOrphanVisi
         location: parsed.visit_location.or(parsed.location).map(Into::into),
         visited_url: parsed.visited_url,
         orphan_type,
+        potential_bot: parsed.potential_bot,
+        redirect_url: parsed.redirect_url,
+    })
+}
+
+fn parse_shlink_domain_item(item: &Value) -> Option<ImportedDomainRedirects> {
+    let obj = item.as_object()?;
+    let domain = obj.get("domain")?.as_str()?.trim().to_string();
+    if domain.is_empty() {
+        return None;
+    }
+    let redirects = obj.get("redirects").and_then(Value::as_object);
+    let pick = |key: &str| -> Option<String> {
+        redirects
+            .and_then(|r| r.get(key))
+            .or_else(|| obj.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let base_url_redirect = pick("baseUrlRedirect");
+    let regular_404_redirect = pick("regular404Redirect");
+    let invalid_short_url_redirect = pick("invalidShortUrlRedirect");
+    if base_url_redirect.is_none()
+        && regular_404_redirect.is_none()
+        && invalid_short_url_redirect.is_none()
+    {
+        return None;
+    }
+    Some(ImportedDomainRedirects {
+        domain,
+        base_url_redirect,
+        regular_404_redirect,
+        invalid_short_url_redirect,
     })
 }
 
@@ -436,10 +482,12 @@ pub fn import_from_bitly_json(data: &str) -> IntegrationResult<ImportResult> {
             meta: ImportedShortUrlMeta { valid_since: None, valid_until: None, max_visits: None },
             visits: Vec::new(),
             redirect_rules: Vec::new(),
+            crawlable: false,
+            forward_query: true,
         });
     }
 
-    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new() })
+    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new(), domains: Vec::new() })
 }
 
 /// Parse a Bitly CSV export (`link`/`bitlink`, `long_url`/`url`, `title`, `created_at`/`created`, `tags`).
@@ -508,10 +556,12 @@ pub fn import_from_bitly_csv(data: &str) -> IntegrationResult<ImportResult> {
             meta: ImportedShortUrlMeta { valid_since: None, valid_until: None, max_visits: None },
             visits: Vec::new(),
             redirect_rules: Vec::new(),
+            crawlable: false,
+            forward_query: true,
         });
     }
 
-    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new() })
+    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new(), domains: Vec::new() })
 }
 
 /// Parse a Yourls JSON export (supports array of link objects, `{ "links": [...] }`, or
@@ -581,10 +631,12 @@ pub fn import_from_yourls_json(data: &str) -> IntegrationResult<ImportResult> {
             meta: ImportedShortUrlMeta { valid_since: None, valid_until: None, max_visits: None },
             visits: Vec::new(),
             redirect_rules: Vec::new(),
+            crawlable: false,
+            forward_query: true,
         });
     }
 
-    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new() })
+    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new(), domains: Vec::new() })
 }
 
 /// Parse a Yourls CSV export (`keyword`, `url`, `title`, `timestamp`, ...).
@@ -647,10 +699,12 @@ pub fn import_from_yourls_csv(data: &str) -> IntegrationResult<ImportResult> {
             meta: ImportedShortUrlMeta { valid_since: None, valid_until: None, max_visits: None },
             visits: Vec::new(),
             redirect_rules: Vec::new(),
+            crawlable: false,
+            forward_query: true,
         });
     }
 
-    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new() })
+    Ok(ImportResult { shlink_urls: urls, orphan_visits: Vec::new(), domains: Vec::new() })
 }
 
 fn build_header_index(headers: &csv::StringRecord) -> HashMap<String, usize> {
@@ -770,6 +824,9 @@ struct ShlinkJsonUrl {
     visits: Vec<ShlinkJsonVisit>,
     #[serde(default)]
     redirect_rules: Vec<ShlinkJsonRule>,
+    #[serde(default)]
+    crawlable: bool,
+    forward_query: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -788,6 +845,9 @@ struct ShlinkJsonVisit {
     date: Option<String>,
     visit_location: Option<ShlinkJsonLocation>,
     location: Option<ShlinkJsonLocation>,
+    potential_bot: Option<bool>,
+    visited_url: Option<String>,
+    redirect_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -801,6 +861,326 @@ struct ShlinkJsonOrphanVisit {
     visited_url: Option<String>,
     #[serde(rename = "type")]
     visit_type: Option<String>,
+    potential_bot: Option<bool>,
+    redirect_url: Option<String>,
+}
+
+/// Short URL entry returned by [`ShlinkRestImportClient::fetch_short_urls_page`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveShlinkShortUrl {
+    pub short_url: ImportedShortUrl,
+    pub has_redirect_rules: Option<bool>,
+    pub expected_visits: Option<u64>,
+}
+
+/// Streaming REST API client for migrating directly from a live Shlink v3/v4/v5 server.
+#[derive(Debug, Clone)]
+pub struct ShlinkRestImportClient {
+    base_url: String,
+    api_key: String,
+    client: reqwest::Client,
+}
+
+impl ShlinkRestImportClient {
+    /// Create a new client targeting a Shlink base URL (e.g. `https://s.example.com`).
+    pub fn new(base_url: &str, api_key: &str) -> IntegrationResult<Self> {
+        let mut trimmed = base_url.trim().trim_end_matches('/').to_string();
+        for suffix in ["/rest/v3", "/rest/v2", "/rest/v1", "/rest"] {
+            if let Some(stripped) = trimmed.strip_suffix(suffix) {
+                trimmed = stripped.trim_end_matches('/').to_string();
+                break;
+            }
+        }
+        if trimmed.is_empty() {
+            return Err(IntegrationError::Importer("Shlink server URL cannot be empty".into()));
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| IntegrationError::Http(format!("failed to build HTTP client: {e}")))?;
+
+        Ok(Self { base_url: trimmed, api_key: api_key.trim().to_string(), client })
+    }
+
+    fn build_url(
+        &self,
+        path_segments: &[&str],
+        query: &[(&str, String)],
+    ) -> IntegrationResult<Url> {
+        let mut url = Url::parse(&self.base_url).map_err(|e| {
+            IntegrationError::Importer(format!("invalid Shlink base URL '{}': {e}", self.base_url))
+        })?;
+        {
+            let mut segs = url.path_segments_mut().map_err(|()| {
+                IntegrationError::Importer(format!(
+                    "Shlink base URL '{}' cannot be a base URL",
+                    self.base_url
+                ))
+            })?;
+            segs.pop_if_empty();
+            for seg in path_segments {
+                segs.push(seg);
+            }
+        }
+        if !query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for (k, v) in query {
+                pairs.append_pair(k, v);
+            }
+        }
+        Ok(url)
+    }
+
+    fn short_url_segments<'a>(short_code: &'a str, suffix: &'a str) -> Vec<&'a str> {
+        let mut segs = vec!["rest", "v3", "short-urls"];
+        for part in short_code.trim_matches('/').split('/') {
+            if !part.is_empty() {
+                segs.push(part);
+            }
+        }
+        segs.push(suffix);
+        segs
+    }
+
+    async fn get_json(&self, url: Url) -> IntegrationResult<reqwest::Response> {
+        self.client
+            .get(url)
+            .header("X-Api-Key", &self.api_key)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| IntegrationError::Importer(format!("Shlink API request failed: {e}")))
+    }
+
+    async fn get_json_value(&self, url: Url) -> IntegrationResult<Value> {
+        let resp = self.get_json(url.clone()).await?;
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| IntegrationError::Importer(format!("failed reading API response: {e}")))?;
+        if !status.is_success() {
+            return Err(IntegrationError::Importer(format!(
+                "Shlink API '{url}' returned status {status}: {body}"
+            )));
+        }
+        serde_json::from_str(&body)
+            .map_err(|e| IntegrationError::Importer(format!("invalid JSON from '{url}': {e}")))
+    }
+
+    /// Check whether the configured URL responds as a Shlink REST v3 API.
+    pub async fn probe_is_shlink_api(&self) -> bool {
+        let Ok(url) = self.build_url(
+            &["rest", "v3", "short-urls"],
+            &[("page", "1".to_string()), ("itemsPerPage", "1".to_string())],
+        ) else {
+            return false;
+        };
+        let Ok(resp) = self.get_json(url).await else {
+            return false;
+        };
+        if !resp.status().is_success() {
+            return false;
+        }
+        let Ok(val) = resp.json::<Value>().await else {
+            return false;
+        };
+        val.get("shortUrls").is_some()
+    }
+
+    /// Fetch configured not-found redirects for all domains from `GET /rest/v3/domains`.
+    pub async fn fetch_domains(&self) -> IntegrationResult<Vec<ImportedDomainRedirects>> {
+        let url = self.build_url(&["rest", "v3", "domains"], &[])?;
+        let val = self.get_json_value(url).await?;
+        let Some(arr) = val.get("domains").and_then(|d| d.get("data")).and_then(Value::as_array)
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(arr.iter().filter_map(parse_shlink_domain_item).collect())
+    }
+
+    /// Fetch a page of short URLs ordered oldest-first from `GET /rest/v3/short-urls`.
+    pub async fn fetch_short_urls_page(
+        &self,
+        page: u64,
+        items_per_page: u64,
+    ) -> IntegrationResult<(Vec<LiveShlinkShortUrl>, u64)> {
+        let url = self.build_url(
+            &["rest", "v3", "short-urls"],
+            &[
+                ("page", page.to_string()),
+                ("itemsPerPage", items_per_page.to_string()),
+                ("orderBy", "dateCreated-ASC".to_string()),
+            ],
+        )?;
+        let val = self.get_json_value(url).await?;
+        let container = val.get("shortUrls").ok_or_else(|| {
+            IntegrationError::Importer("missing 'shortUrls' envelope in API response".into())
+        })?;
+        let pages_count = container
+            .get("pagination")
+            .and_then(|p| p.get("pagesCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .max(1);
+        let data = container.get("data").and_then(Value::as_array).ok_or_else(|| {
+            IntegrationError::Importer("missing 'shortUrls.data' array in API response".into())
+        })?;
+
+        let mut items = Vec::with_capacity(data.len());
+        for entry in data {
+            let has_redirect_rules = entry.get("hasRedirectRules").and_then(Value::as_bool);
+            let expected_visits = entry
+                .get("visitsSummary")
+                .and_then(|s| s.get("total"))
+                .and_then(Value::as_u64)
+                .or_else(|| entry.get("visitsCount").and_then(Value::as_u64));
+            if let Some(short_url) = parse_shlink_url_item(entry.clone())? {
+                items.push(LiveShlinkShortUrl { short_url, has_redirect_rules, expected_visits });
+            }
+        }
+
+        Ok((items, pages_count))
+    }
+
+    /// Fetch conditional redirect rules for a short URL. Returns empty on `404`/`501`.
+    pub async fn fetch_redirect_rules(
+        &self,
+        short_code: &str,
+        domain: Option<&str>,
+    ) -> IntegrationResult<Vec<ImportedRedirectRule>> {
+        let segs = Self::short_url_segments(short_code, "redirect-rules");
+        let query = domain
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| vec![("domain", d.to_string())])
+            .unwrap_or_default();
+        let url = self.build_url(&segs, &query)?;
+        let resp = self.get_json(url.clone()).await?;
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND
+            || status == reqwest::StatusCode::NOT_IMPLEMENTED
+        {
+            return Ok(Vec::new());
+        }
+        let body = resp.text().await.map_err(|e| {
+            IntegrationError::Importer(format!("failed reading rules response: {e}"))
+        })?;
+        if !status.is_success() {
+            return Err(IntegrationError::Importer(format!(
+                "Shlink API '{url}' returned status {status}: {body}"
+            )));
+        }
+        let val: Value = serde_json::from_str(&body)
+            .map_err(|e| IntegrationError::Importer(format!("invalid rules JSON: {e}")))?;
+        let Some(raw_rules) = val.get("redirectRules").and_then(Value::as_array) else {
+            return Ok(Vec::new());
+        };
+        let mut parsed_rules = Vec::with_capacity(raw_rules.len());
+        for raw in raw_rules {
+            let rule: ShlinkJsonRule = serde_json::from_value(raw.clone())
+                .map_err(|e| IntegrationError::Importer(format!("invalid redirect rule: {e}")))?;
+            let mut conditions = Vec::with_capacity(rule.conditions.len());
+            for c in rule.conditions {
+                let ct =
+                    RedirectConditionType::from_str_opt(&c.condition_type).ok_or_else(|| {
+                        IntegrationError::Importer(format!(
+                            "Invalid redirect condition '{}'",
+                            c.condition_type
+                        ))
+                    })?;
+                conditions.push(ImportedRedirectCondition {
+                    condition_type: ct,
+                    match_key: c.match_key,
+                    match_value: c.match_value,
+                });
+            }
+            if !conditions.is_empty() {
+                parsed_rules.push(ImportedRedirectRule { long_url: rule.long_url, conditions });
+            }
+        }
+        Ok(parsed_rules)
+    }
+
+    /// Fetch a page of visits for a short URL from `GET /rest/v3/short-urls/{code}/visits`.
+    pub async fn fetch_short_url_visits_page(
+        &self,
+        short_code: &str,
+        domain: Option<&str>,
+        page: u64,
+        items_per_page: u64,
+    ) -> IntegrationResult<(Vec<ImportedVisit>, u64)> {
+        let segs = Self::short_url_segments(short_code, "visits");
+        let mut query =
+            vec![("page", page.to_string()), ("itemsPerPage", items_per_page.to_string())];
+        if let Some(d) = domain.map(str::trim).filter(|s| !s.is_empty()) {
+            query.push(("domain", d.to_string()));
+        }
+        let url = self.build_url(&segs, &query)?;
+        let val = self.get_json_value(url).await?;
+        let container = val.get("visits").ok_or_else(|| {
+            IntegrationError::Importer("missing 'visits' envelope in API response".into())
+        })?;
+        let pages_count = container
+            .get("pagination")
+            .and_then(|p| p.get("pagesCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .max(1);
+        let data = container.get("data").and_then(Value::as_array).ok_or_else(|| {
+            IntegrationError::Importer("missing 'visits.data' array in API response".into())
+        })?;
+        let mut visits = Vec::with_capacity(data.len());
+        for entry in data {
+            let v: ShlinkJsonVisit = serde_json::from_value(entry.clone())
+                .map_err(|e| IntegrationError::Importer(format!("invalid visit item: {e}")))?;
+            let visited_at =
+                v.date.as_deref().and_then(parse_flexible_datetime).ok_or_else(|| {
+                    IntegrationError::Importer("Imported visits require a valid date".into())
+                })?;
+            visits.push(ImportedVisit {
+                referer: v.referer.unwrap_or_default(),
+                user_agent: v.user_agent.unwrap_or_default(),
+                date: visited_at,
+                location: v.visit_location.or(v.location).map(Into::into),
+                potential_bot: v.potential_bot,
+                visited_url: v.visited_url,
+                redirect_url: v.redirect_url,
+            });
+        }
+        Ok((visits, pages_count))
+    }
+
+    /// Fetch a page of orphan visits from `GET /rest/v3/visits/orphan`.
+    pub async fn fetch_orphan_visits_page(
+        &self,
+        page: u64,
+        items_per_page: u64,
+    ) -> IntegrationResult<(Vec<ImportedOrphanVisit>, u64)> {
+        let url = self.build_url(
+            &["rest", "v3", "visits", "orphan"],
+            &[("page", page.to_string()), ("itemsPerPage", items_per_page.to_string())],
+        )?;
+        let val = self.get_json_value(url).await?;
+        let container = val.get("visits").ok_or_else(|| {
+            IntegrationError::Importer("missing 'visits' envelope in orphan API response".into())
+        })?;
+        let pages_count = container
+            .get("pagination")
+            .and_then(|p| p.get("pagesCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .max(1);
+        let data = container.get("data").and_then(Value::as_array).ok_or_else(|| {
+            IntegrationError::Importer("missing 'visits.data' array in orphan API response".into())
+        })?;
+        let mut visits = Vec::with_capacity(data.len());
+        for entry in data {
+            visits.push(parse_shlink_orphan_item(entry.clone())?);
+        }
+        Ok((visits, pages_count))
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -81,6 +81,15 @@ async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> DbResult<()> {
     }
     sqlx::query("CREATE TABLE IF NOT EXISTS import_visits (fingerprint VARCHAR(64) PRIMARY KEY, visit_id BIGINT NOT NULL, FOREIGN KEY(visit_id) REFERENCES visits(id) ON DELETE CASCADE)").execute(&mut *tx).await?;
     sqlx::query("INSERT INTO _shlink_migrations(version,applied_at) VALUES ('0003_import_visits',?) ON CONFLICT(version) DO NOTHING").bind(to_naive_utc(Utc::now())).execute(&mut *tx).await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS IDX_visits_short_url_id_id ON visits (short_url_id, id)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS IDX_visits_type_id ON visits (type, id)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO _shlink_migrations(version,applied_at) VALUES ('0004_visits_indexes',?) ON CONFLICT(version) DO NOTHING").bind(to_naive_utc(Utc::now())).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -130,6 +139,15 @@ async fn migrate_postgres(pool: &sqlx::PgPool) -> DbResult<()> {
     }
     sqlx::query("CREATE TABLE IF NOT EXISTS import_visits (fingerprint VARCHAR(64) PRIMARY KEY, visit_id BIGINT NOT NULL, FOREIGN KEY(visit_id) REFERENCES visits(id) ON DELETE CASCADE)").execute(&mut *tx).await?;
     sqlx::query("INSERT INTO _shlink_migrations(version,applied_at) VALUES ('0003_import_visits',$1) ON CONFLICT(version) DO NOTHING").bind(to_naive_utc(Utc::now())).execute(&mut *tx).await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS IDX_visits_short_url_id_id ON visits (short_url_id, id)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS IDX_visits_type_id ON visits (type, id)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO _shlink_migrations(version,applied_at) VALUES ('0004_visits_indexes',$1) ON CONFLICT(version) DO NOTHING").bind(to_naive_utc(Utc::now())).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -190,6 +208,32 @@ async fn migrate_mysql(pool: &sqlx::MySqlPool, driver: DbDriver) -> DbResult<()>
     .bind(to_naive_utc(Utc::now()))
     .execute(&mut tx)
     .await?;
+    let idx1_exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'visits' AND INDEX_NAME = 'IDX_visits_short_url_id_id' LIMIT 1",
+    )
+    .fetch_optional(&mut tx)
+    .await?;
+    if idx1_exists.is_none() {
+        sqlx::query("CREATE INDEX IDX_visits_short_url_id_id ON visits (short_url_id, id)")
+            .execute(&mut tx)
+            .await?;
+    }
+    let idx2_exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'visits' AND INDEX_NAME = 'IDX_visits_type_id' LIMIT 1",
+    )
+    .fetch_optional(&mut tx)
+    .await?;
+    if idx2_exists.is_none() {
+        sqlx::query("CREATE INDEX IDX_visits_type_id ON visits (type, id)")
+            .execute(&mut tx)
+            .await?;
+    }
+    sqlx::query(
+        "INSERT IGNORE INTO _shlink_migrations(version,applied_at) VALUES ('0004_visits_indexes',?)",
+    )
+    .bind(to_naive_utc(Utc::now()))
+    .execute(&mut tx)
+    .await?;
     Ok(())
 }
 
@@ -229,6 +273,9 @@ async fn migrate_mssql(conn: &mut MssqlConn) -> DbResult<()> {
 
     mssql_execute(conn,"IF OBJECT_ID(N'dbo.import_visits',N'U') IS NULL CREATE TABLE import_visits(fingerprint VARCHAR(64) PRIMARY KEY,visit_id BIGINT NOT NULL REFERENCES visits(id) ON DELETE CASCADE)",&[]).await?;
     mssql_execute(conn,"IF NOT EXISTS(SELECT 1 FROM _shlink_migrations WHERE version='0003_import_visits') INSERT INTO _shlink_migrations(version,applied_at) VALUES ('0003_import_visits',SYSUTCDATETIME())",&[]).await?;
+    mssql_execute(conn,"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_visits_short_url_id_id' AND object_id = OBJECT_ID(N'dbo.visits')) CREATE INDEX IDX_visits_short_url_id_id ON visits (short_url_id, id)",&[]).await?;
+    mssql_execute(conn,"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_visits_type_id' AND object_id = OBJECT_ID(N'dbo.visits')) CREATE INDEX IDX_visits_type_id ON visits ([type], id)",&[]).await?;
+    mssql_execute(conn,"IF NOT EXISTS(SELECT 1 FROM _shlink_migrations WHERE version='0004_visits_indexes') INSERT INTO _shlink_migrations(version,applied_at) VALUES ('0004_visits_indexes',SYSUTCDATETIME())",&[]).await?;
     Ok(())
 }
 

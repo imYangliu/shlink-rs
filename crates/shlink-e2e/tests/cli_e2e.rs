@@ -398,3 +398,274 @@ fn end_to_end_cli_workflows_against_sqlite_binary() {
         "short-url:delete",
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_shlink_rest_api_migration_preserves_flags_rules_domains_and_visits() {
+    use chrono::{Duration, Utc};
+    use shlink_core::{
+        AppConfig, DbConfig, DbDriver, NotFoundRedirects, RedirectCondition, RedirectConditionType,
+        SetShortUrlRedirectRule, ShortUrlCreation, ShortUrlIdentifier, ShortUrlMode, VisitType,
+        Visitor,
+    };
+    use shlink_db::{DatabasePool, RecordVisitInput};
+    use shlink_rest::{AppState, build_router};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    let src_cfg = Arc::new(
+        AppConfig::from_env_with(|k| match k {
+            "DB_DRIVER" => Some("sqlite".to_string()),
+            "DB_NAME" => Some(":memory:".to_string()),
+            "DEFAULT_DOMAIN" => Some("yli.test".to_string()),
+            "IS_HTTPS_ENABLED" | "SKIP_INITIAL_GEOLITE_DOWNLOAD" => Some("true".to_string()),
+            "AUTO_RESOLVE_TITLES" => Some("false".to_string()),
+            _ => None,
+        })
+        .expect("src config"),
+    );
+
+    let src_db = DatabasePool::connect(&src_cfg.db).await.expect("connect src db");
+    src_db.migrate(Some("live-migration-key")).await.expect("migrate src db");
+
+    // Default domain redirect
+    src_db
+        .domains()
+        .set_redirects(
+            "yli.test",
+            &NotFoundRedirects {
+                base_url_redirect: Some("https://home.example/".to_string()),
+                regular_404_redirect: None,
+                invalid_short_url_redirect: None,
+            },
+            None,
+        )
+        .await
+        .expect("set domain redirect");
+
+    // Short URL with forward_query=false, crawlable=true, tags, and multi-condition redirect rule
+    let su = src_db
+        .short_urls()
+        .create(
+            &ShortUrlCreation {
+                long_url: "https://target.example/default".to_string(),
+                long_url_hash: shlink_core::long_url_hash("https://target.example/default"),
+                custom_slug: Some("promo".to_string()),
+                path_prefix: None,
+                short_code_length: 5,
+                tags: vec!["live".to_string()],
+                valid_since: None,
+                valid_until: None,
+                max_visits: None,
+                domain: None,
+                author_api_key_id: None,
+                title: Some("Promo".to_string()),
+                title_was_auto_resolved: false,
+                crawlable: true,
+                forward_query: false,
+                find_if_exists: false,
+                mode: ShortUrlMode::Strict,
+            },
+            None,
+        )
+        .await
+        .expect("create short url");
+
+    src_db
+        .redirect_rules()
+        .set_rules(
+            su.id,
+            &[SetShortUrlRedirectRule {
+                long_url: "https://target.example/vip".to_string(),
+                conditions: vec![
+                    RedirectCondition {
+                        condition_type: RedirectConditionType::QueryParam,
+                        match_key: Some("tier".to_string()),
+                        match_value: Some("vip".to_string()),
+                    },
+                    RedirectCondition {
+                        condition_type: RedirectConditionType::QueryParam,
+                        match_key: Some("lang".to_string()),
+                        match_value: Some("zh".to_string()),
+                    },
+                ],
+            }],
+        )
+        .await
+        .expect("set rules");
+
+    let t1 = Utc::now() - Duration::hours(2);
+    let t2 = Utc::now() - Duration::hours(1);
+    src_db
+        .visits()
+        .record_visit(&RecordVisitInput {
+            short_url_id: Some(su.id),
+            visit_type: VisitType::ValidShortUrl,
+            visitor: Visitor::from_params(
+                "Mozilla/5.0",
+                "https://ref.one/",
+                Some("1.1.1.1"),
+                "https://yli.test/promo",
+                None,
+                Some("https://target.example/default"),
+            ),
+            date: t1,
+        })
+        .await
+        .expect("record v1");
+    let mut bot_visitor = Visitor::from_params(
+        "curl/8.0",
+        "",
+        Some("2.2.2.2"),
+        "https://yli.test/promo",
+        None,
+        Some("https://target.example/vip"),
+    );
+    bot_visitor.potential_bot = true;
+    src_db
+        .visits()
+        .record_visit(&RecordVisitInput {
+            short_url_id: Some(su.id),
+            visit_type: VisitType::ValidShortUrl,
+            visitor: bot_visitor,
+            date: t2,
+        })
+        .await
+        .expect("record v2");
+    src_db
+        .visits()
+        .record_visit(&RecordVisitInput {
+            short_url_id: None,
+            visit_type: VisitType::InvalidShortUrl,
+            visitor: Visitor::from_params(
+                "ScannerBot/1.0",
+                "",
+                Some("3.3.3.3"),
+                "https://yli.test/.env",
+                None,
+                None,
+            ),
+            date: t1,
+        })
+        .await
+        .expect("record orphan 1");
+    src_db
+        .visits()
+        .record_visit(&RecordVisitInput {
+            short_url_id: None,
+            visit_type: VisitType::Regular404,
+            visitor: Visitor::from_params(
+                "Mozilla/5.0",
+                "",
+                Some("4.4.4.4"),
+                "https://yli.test/wp-login.php",
+                None,
+                None,
+            ),
+            date: t2,
+        })
+        .await
+        .expect("record orphan 2");
+
+    // Serve live source API
+    let state = AppState::new(src_cfg, src_db);
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind src server");
+    let addr = listener.local_addr().expect("local addr");
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Migrate into fresh destination SQLite file via real CLI binary
+    let dir = TempDirGuard::new("shlink_live_migrate_e2e");
+    let dst_db_path = dir.path().join("dst.sqlite");
+    let dst_db_str = dst_db_path.to_string_lossy().to_string();
+    let bin = resolve_shlink_rs_binary();
+    let src_url = format!("http://{addr}");
+
+    assert_ok(
+        &run_cli(&bin, &dst_db_str, &["db:migrate"], &[("DEFAULT_DOMAIN", "yli.test")]),
+        "dst db:migrate",
+    );
+    let import_out = assert_ok(
+        &run_cli(
+            &bin,
+            &dst_db_str,
+            &[
+                "short-url:import",
+                "shlink",
+                "--url",
+                &src_url,
+                "--api-key",
+                "live-migration-key",
+                "--import-short-codes",
+                "--import-visits",
+                "--import-orphan-visits",
+            ],
+            &[("DEFAULT_DOMAIN", "yli.test"), ("IS_HTTPS_ENABLED", "true")],
+        ),
+        "live short-url:import",
+    );
+    assert!(
+        import_out.contains(
+            "1 short URL(s) imported, 0 skipped, 2 visit(s) imported, 2 orphan visit(s) imported"
+        ),
+        "unexpected import output: {import_out}"
+    );
+
+    server_handle.abort();
+
+    // Verify full fidelity in destination SQLite
+    let dst_pool = DatabasePool::connect(&DbConfig {
+        driver: DbDriver::Sqlite,
+        host: String::new(),
+        port: None,
+        user: String::new(),
+        password: String::new(),
+        name: dst_db_str,
+        unix_socket: None,
+        use_encryption: false,
+        tls_ca: None,
+    })
+    .await
+    .expect("connect dst db");
+
+    let dom = dst_pool
+        .domains()
+        .find_by_authority("yli.test", None)
+        .await
+        .expect("find domain")
+        .expect("domain exists");
+    assert_eq!(dom.redirects.base_url_redirect.as_deref(), Some("https://home.example/"));
+
+    let dst_su = dst_pool
+        .short_urls()
+        .find_one(&ShortUrlIdentifier::new("promo", None), None)
+        .await
+        .expect("find su")
+        .expect("su exists");
+    assert!(dst_su.crawlable);
+    assert!(!dst_su.forward_query);
+    assert_eq!(dst_su.tags, vec!["live"]);
+    let rules = dst_pool.redirect_rules().list_rules(dst_su.id).await.expect("list rules");
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].long_url, "https://target.example/vip");
+    assert_eq!(rules[0].conditions.len(), 2);
+
+    let visit_stats = dst_pool.visits().get_stats(None).await.expect("stats");
+    assert_eq!(visit_stats.non_orphan_visits.total, 2);
+    assert_eq!(visit_stats.non_orphan_visits.non_bots, 1);
+    assert_eq!(visit_stats.non_orphan_visits.bots, 1);
+    assert_eq!(visit_stats.orphan_visits.total, 2);
+
+    // Check chronological order (newest first in list_orphan_visits)
+    let (orphans, _) = dst_pool
+        .visits()
+        .list_orphan_visits(&shlink_core::ListOrphanVisitsParams::default(), "yli.test", None)
+        .await
+        .expect("list orphans");
+    assert_eq!(orphans.len(), 2);
+    assert_eq!(orphans[0].visited_url.as_deref(), Some("https://yli.test/wp-login.php"));
+    assert_eq!(orphans[1].visited_url.as_deref(), Some("https://yli.test/.env"));
+
+    dst_pool.close().await;
+}

@@ -108,6 +108,12 @@ pub enum Commands {
         /// Adds the `NO_ORPHAN_VISITS` role to the new API key
         #[arg(short = 'o', long = "no-orphan-visits")]
         no_orphan_visits: bool,
+        /// Explicit plaintext API key value to register instead of generating a random UUID
+        #[arg(short = 'k', long = "key", conflicts_with = "key_hash")]
+        key: Option<String>,
+        /// Pre-computed 64-char SHA-256 hex digest of an existing API key to import directly
+        #[arg(long = "key-hash", conflicts_with = "key")]
+        key_hash: Option<String>,
     },
 
     /// Tries to create initial API key if no keys exist yet
@@ -405,6 +411,9 @@ pub enum Commands {
         /// Bearer token when fetching from --url
         #[arg(long = "token")]
         token: Option<String>,
+        /// Shlink REST API key (`X-Api-Key`) when migrating directly from a live Shlink server via --url
+        #[arg(short = 'k', long = "api-key")]
+        api_key: Option<String>,
         /// Preserve original short codes from the import source when available
         #[arg(long = "import-short-codes")]
         import_short_codes: bool,

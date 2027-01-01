@@ -325,8 +325,8 @@ impl ShortUrlRepo {
                     Option::<i64>::None.into(),
                     title.clone().into(),
                     false.into(),
-                    false.into(),
-                    true.into(),
+                    imported.crawlable.into(),
+                    imported.forward_query.into(),
                 ]);
 
             let mssql_insert = "INSERT INTO short_urls (original_url, long_url_hash, short_code, date_created, valid_since, valid_until, max_visits, import_source, import_original_short_code, domain_id, author_api_key_id, title, title_was_auto_resolved, crawlable, forward_query) OUTPUT INSERTED.id VALUES (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, @P10, NULL, @P11, @P12, @P13, @P14)";
@@ -343,8 +343,8 @@ impl ShortUrlRepo {
                 MssqlParam::OptI64(domain_id),
                 MssqlParam::OptString(title.clone()),
                 MssqlParam::Bool(false),
-                MssqlParam::Bool(false),
-                MssqlParam::Bool(true),
+                MssqlParam::Bool(imported.crawlable),
+                MssqlParam::Bool(imported.forward_query),
             ];
 
             let id = match tx.insert_returning_id(&insert_stmt, mssql_insert, &mssql_params).await {
@@ -398,8 +398,8 @@ impl ShortUrlRepo {
                 author_api_key_id: None,
                 title,
                 title_was_auto_resolved: false,
-                crawlable: false,
-                forward_query: true,
+                crawlable: imported.crawlable,
+                forward_query: imported.forward_query,
                 tags: normalized_tags,
                 visits_summary: VisitsSummary::empty(),
                 has_redirect_rules: !rules.is_empty(),
