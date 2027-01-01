@@ -377,9 +377,10 @@ async fn live_docker_redis_rabbitmq_and_mercure_integrations() {
         .expect("rabbitmq consume timeout")
         .expect("delivery option")
         .expect("delivery ok");
-    let envelope: Value = serde_json::from_slice(&delivery.data).unwrap();
-    assert_eq!(envelope["topic"], topic);
-    assert_eq!(envelope["payload"]["shortCode"], "rabbit1");
+    let payload: Value = serde_json::from_slice(&delivery.data).unwrap();
+    assert_eq!(delivery.exchange.as_str(), topic);
+    assert_eq!(delivery.routing_key.as_str(), "");
+    assert_eq!(payload, json!({"shortCode":"rabbit1"}));
     delivery.ack(BasicAckOptions::default()).await.unwrap();
 
     // 3. Live Mercure (publish with publisher JWT + SSE subscriber receipt with subscriber JWT)

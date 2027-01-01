@@ -19,10 +19,10 @@ pub mod visit;
 pub use api_key::{ApiKey, ApiKeyMeta, Role, RoleDefinition};
 pub use config::{
     AppConfig, CorsAllowOrigin, CorsConfig, DbConfig, DbDriver, DeleteShortUrlsConfig,
-    ExtraPathMode, GeoLiteConfig, LogsFormat, MatomoConfig, MercureConfig, MercureVersion,
-    NotFoundRedirectConfig, RabbitMqConfig, RealTimeUpdatesConfig, RedirectCacheVisibility,
-    RedirectConfig, RedirectStatus, RedisConfig, RobotsConfig, ServerConfig, TrackingConfig,
-    UrlShortenerConfig, WebhookConfig, WebhookEndpoint,
+    ExtraPathMode, GeoLiteConfig, GeolocationStrategy, LogsFormat, MatomoConfig, MercureConfig,
+    MercureVersion, NotFoundRedirectConfig, RabbitMqConfig, RealTimeUpdatesConfig,
+    RedirectCacheVisibility, RedirectConfig, RedirectStatus, RedisConfig, RobotsConfig,
+    ServerConfig, TrackingConfig, UrlShortenerConfig, WebhookConfig, WebhookEndpoint,
 };
 pub use crypto::{
     DEFAULT_SHORT_CODE_LENGTH, MIN_SHORT_CODE_LENGTH, generate_random_short_code, hash_api_key,

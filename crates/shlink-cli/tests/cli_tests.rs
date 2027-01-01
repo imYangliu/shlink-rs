@@ -42,7 +42,9 @@ fn uuid_like() -> String {
 }
 
 fn test_config(db_path: String) -> AppConfig {
-    let mut cfg = AppConfig::from_env_with(|_| None).expect("default config");
+    let mut cfg =
+        AppConfig::from_env_with(|key| (key == "IS_HTTPS_ENABLED").then(|| "false".to_owned()))
+            .expect("default config");
     cfg.db = DbConfig {
         driver: DbDriver::Sqlite,
         host: String::new(),
@@ -1081,6 +1083,31 @@ async fn import_shlink_csv_bitly_yourls_and_remote_url_are_idempotent() {
         "0 short URL(s) imported, 1 skipped, 0 visit(s) imported, 0 orphan visit(s) imported"
     ));
 
+    let link = pool
+        .short_urls()
+        .find_one(&ShortUrlIdentifier::new("sh1", None), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut export: serde_json::Value = serde_json::from_str(shlink_json).unwrap();
+    for target in [Some("https://changed.example/"), None, Some("https://added.example/")] {
+        export["shortUrls"][0]["redirectRules"]=target.map_or_else(||serde_json::json!([]),|url|serde_json::json!([{"longUrl":url,"conditions":[{"type":"device","matchValue":"ios"}]}]));
+        fs::write(&shlink_json_path, export.to_string()).unwrap();
+        let cmd = Cli::try_parse_from([
+            "shlink-rs",
+            "short-url:import",
+            "shlink",
+            "--file",
+            shlink_json_path.to_str().unwrap(),
+            "--import-short-codes",
+        ])
+        .unwrap()
+        .into_command();
+        execute_with_pool(cmd, &cfg, &pool, &mut out).await.unwrap();
+        let rules = pool.redirect_rules().list_rules(link.id).await.unwrap();
+        assert_eq!(rules.first().map(|r| r.long_url.as_str()), target);
+    }
+
     // 2. CSV import
     let csv_path = dir.path().join("urls.csv");
     fs::write(&csv_path, "longUrl,shortCode,tags\nhttps://example.org/csv,csv1,\"a,b\"\n").unwrap();
@@ -1364,4 +1391,46 @@ async fn matomo_geolite_and_env_var_commands() {
     assert!(String::from_utf8(out).unwrap().contains("1 visits sent to Matomo."));
     let req_text = captured_body.lock().await.clone();
     assert!(req_text.contains("action_name=My+Matomo+Title"));
+}
+
+#[tokio::test]
+async fn list_shortcuts_local_dates_and_zero_visit_limit() {
+    let cmd = Cli::try_parse_compatible(
+        ["shlink-rs", "short-url:list", "-kn", "key", "-et", "test", "-st", "abc"].map(Into::into),
+    )
+    .unwrap()
+    .into_command();
+    assert!(
+        matches!(cmd,Commands::ShortUrlList{api_key_name:Some(k),exclude_tags,search_term:Some(q),..} if k=="key" && exclude_tags==["test"] && q=="abc")
+    );
+    let (pool, mut cfg) = setup_memory_pool().await;
+    cfg.server.timezone = "Asia/Shanghai".parse().unwrap();
+    for args in [
+        vec![
+            "short-url:create",
+            "https://example.com",
+            "-c",
+            "paused",
+            "-s",
+            "2027-01-01",
+            "-m",
+            "0",
+        ],
+        vec!["short-url:edit", "paused", "-u", "2027-01-02", "-m", "0"],
+    ] {
+        let cmd =
+            Cli::try_parse_from(std::iter::once("shlink-rs").chain(args)).unwrap().into_command();
+        execute_with_pool(cmd, &cfg, &pool, &mut Vec::new()).await.unwrap();
+        let entity = pool
+            .short_urls()
+            .find_one(&ShortUrlIdentifier::new("paused", None), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(entity.max_visits, Some(0));
+        assert_eq!(entity.valid_since.unwrap().to_rfc3339(), "2026-12-31T16:00:00+00:00");
+    }
+    assert!(
+        Cli::try_parse_from(["shlink-rs", "short-url:edit", "paused", "-m", "2147483648"]).is_err()
+    );
 }

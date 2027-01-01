@@ -10,7 +10,7 @@ use axum::http::request::Parts;
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-use shlink_core::serde_dates::parse_iso_datetime;
+use shlink_core::serde_dates::{Tz, parse_in_timezone};
 use shlink_core::{ApiKey, CoreError, ip_matches_groups};
 
 use crate::error::RestError;
@@ -148,10 +148,10 @@ impl RawQuery {
         }
     }
 
-    pub fn get_date(&self, key: &str) -> Result<Option<DateTime<Utc>>, String> {
+    pub fn get_date(&self, key: &str, zone: Tz) -> Result<Option<DateTime<Utc>>, String> {
         match self.get_non_empty(key) {
             None => Ok(None),
-            Some(raw) => parse_iso_datetime(raw)
+            Some(raw) => parse_in_timezone(raw, zone)
                 .map(Some)
                 .ok_or_else(|| format!("invalid ISO-8601 date for {key}")),
         }

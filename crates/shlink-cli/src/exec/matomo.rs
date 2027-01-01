@@ -22,7 +22,8 @@ pub async fn run_send_visits<W: Write>(
         ));
     }
 
-    let date_range = parse_date_range(since.as_deref(), until.as_deref(), "--since", "--until")?;
+    let date_range =
+        parse_date_range(io.timezone, since.as_deref(), until.as_deref(), "--since", "--until")?;
 
     if !force && io.is_interactive() {
         let confirmed = io.prompt_confirm(

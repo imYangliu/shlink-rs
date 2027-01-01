@@ -6,6 +6,7 @@ use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
+use shlink_core::config::GeolocationStrategy;
 use shlink_core::{
     CoreError, ExtraPathMode, NotFoundType, OrphanVisitDto, RedirectContext, RedirectRuleMatcher,
     RedirectStatus, ShortUrlEntity, ShortUrlIdentifier, ShortUrlStringifier, VisitDto,
@@ -268,7 +269,15 @@ pub async fn robots_handler(State(state): State<AppState>) -> Result<Response, R
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
 }
 
-/// `GET /` (base URL handler inside `base_path`)
+fn allows_method(state: &AppState, method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+        || matches!(
+            state.config.redirect.status_code,
+            RedirectStatus::Status307 | RedirectStatus::Status308
+        )
+}
+
+/// Base URL handler inside `base_path`.
 pub async fn public_root_handler(
     State(state): State<AppState>,
     method: Method,
@@ -277,6 +286,9 @@ pub async fn public_root_handler(
     OptionalPeerIp(peer_addr): OptionalPeerIp,
     ShlinkQuery(query): ShlinkQuery,
 ) -> Response {
+    if !allows_method(&state, &method) {
+        return (StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed").into_response();
+    }
     let mut headers = headers;
     if !crate::extractors::trust_peer(peer_addr, &state.config.server.trusted_proxies) {
         for name in ["forwarded", "x-forwarded-host", "x-forwarded-proto"] {
@@ -299,15 +311,14 @@ pub async fn public_catchall_handler(
     uri: Uri,
     ShlinkQuery(query): ShlinkQuery,
 ) -> Response {
+    if !allows_method(&state, &method) {
+        return (StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed").into_response();
+    }
     let mut headers = headers;
     if !crate::extractors::trust_peer(peer_addr, &state.config.server.trusted_proxies) {
         for name in ["forwarded", "x-forwarded-host", "x-forwarded-proto"] {
             headers.remove(name);
         }
-    }
-
-    if method != Method::GET && method != Method::HEAD {
-        return (StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed").into_response();
     }
 
     let decoded = urlencoding::decode(uri.path())
@@ -327,6 +338,11 @@ pub async fn public_catchall_handler(
         .await;
     }
 
+    if !matches!(method, Method::GET | Method::HEAD)
+        && (trimmed.ends_with("/track") || trimmed.ends_with("/qr-code") || trimmed == "robots.txt")
+    {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
     if let Some(code_raw) = trimmed.strip_suffix("/track") {
         return handle_pixel(&state, &method, &headers, &orig_uri, peer_addr, code_raw, &query)
             .await;
@@ -660,7 +676,11 @@ async fn execute_short_url_redirect(
     };
 
     let remote_ip = extract_client_ip(headers, peer_addr, &state.config.server.trusted_proxies);
-    let geolocation = resolve_geolocation(state, remote_ip.as_deref()).await;
+    let geolocation = if state.config.tracking.is_geolocation_relevant() {
+        resolve_geolocation(state, headers, peer_addr, remote_ip.as_deref()).await
+    } else {
+        None
+    };
 
     let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
     let accept_language = headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok());
@@ -671,6 +691,7 @@ async fn execute_short_url_redirect(
         query_params: query.to_btreemap(),
         remote_ip: remote_ip.as_deref(),
         geolocation: geolocation.as_ref(),
+        timezone: state.config.server.timezone,
         now: Utc::now(),
     };
 
@@ -835,14 +856,58 @@ fn should_track_request(
     true
 }
 
+fn cloudflare_location(headers: &HeaderMap) -> Option<VisitLocationDto> {
+    let read = |key: &str| headers.get(key).and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    let country = read("cf-ipcountry").to_ascii_uppercase();
+    if country == "XX"
+        || country == "T1"
+        || (!country.is_empty()
+            && (country.len() != 2 || !country.bytes().all(|c| c.is_ascii_alphabetic())))
+    {
+        return None;
+    }
+    let coordinate = |key, limit: f64| {
+        read(key).parse::<f64>().ok().filter(|v| v.abs() <= limit).unwrap_or_default()
+    };
+    let location = VisitLocationDto::new(
+        urlencoding::decode(read("cf-ipcity")).unwrap_or_default().into_owned(),
+        country,
+        String::new(),
+        coordinate("cf-iplatitude", 90.0),
+        coordinate("cf-iplongitude", 180.0),
+        read("cf-region").to_owned(),
+        read("cf-timezone").to_owned(),
+    );
+    (!location.is_empty).then_some(location)
+}
+
 async fn resolve_geolocation(
     state: &AppState,
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
     remote_ip: Option<&str>,
 ) -> Option<VisitLocationDto> {
-    let ip = remote_ip?;
-    let guard = state.geoip.read().await;
-    let reader = guard.as_ref()?;
-    reader.resolve_ip_str(ip).ok().flatten()
+    for strategy in &state.config.geolite.strategies {
+        let result = match strategy {
+            GeolocationStrategy::Cloudflare
+                if crate::extractors::trust_peer(peer, &state.config.server.trusted_proxies) =>
+            {
+                cloudflare_location(headers)
+            }
+            GeolocationStrategy::Cloudflare => None,
+            GeolocationStrategy::GeoLite2 => {
+                let guard = state.geoip.read().await;
+                guard
+                    .as_ref()
+                    .zip(remote_ip)
+                    .and_then(|(reader, ip)| reader.resolve_ip_str(ip).ok().flatten())
+            }
+        };
+        if result.is_some() {
+            return result;
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -857,7 +922,11 @@ async fn track_short_url_visit(
     redirect_url: Option<String>,
 ) -> Option<bool> {
     let remote_ip = extract_client_ip(headers, peer_addr, &state.config.server.trusted_proxies);
-    let geolocation = resolve_geolocation(state, remote_ip.as_deref()).await;
+    let geolocation = if state.config.tracking.is_geolocation_relevant() {
+        resolve_geolocation(state, headers, peer_addr, remote_ip.as_deref()).await
+    } else {
+        None
+    };
     track_short_url_visit_with_geo(
         state,
         method,
@@ -949,7 +1018,14 @@ async fn track_short_url_visit_with_geo(
         state.config.is_https_enabled,
         &state.config.base_path,
     );
-    let short_url_dto = entity.to_dto(&stringifier);
+    let mut short_url_dto = entity.to_dto(&stringifier);
+    let summary = &mut short_url_dto.visits_summary;
+    summary.total += 1;
+    if visitor.potential_bot {
+        summary.bots += 1;
+    } else {
+        summary.non_bots += 1;
+    }
     let visit_dto = VisitDto {
         referer: visitor.referer,
         date: now,
@@ -990,7 +1066,11 @@ async fn track_orphan_visit(
         return;
     }
 
-    let geolocation = resolve_geolocation(state, remote_ip.as_deref()).await;
+    let geolocation = if state.config.tracking.is_geolocation_relevant() {
+        resolve_geolocation(state, headers, peer_addr, remote_ip.as_deref()).await
+    } else {
+        None
+    };
     let user_agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
     let referer = headers.get(header::REFERER).and_then(|v| v.to_str().ok()).unwrap_or("");
     let path_and_query =

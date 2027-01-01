@@ -31,7 +31,18 @@ pub async fn cors_middleware(State(state): State<AppState>, req: Request, next: 
         None => None,
     };
 
-    if is_options {
+    // Preserve REST and admin OPTIONS responses, even without Origin. Ordinary
+    // OPTIONS on a public short URL follows the configured redirect status.
+    let is_preflight =
+        origin.is_some() && req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    if is_options
+        && (is_preflight
+            || req
+                .uri()
+                .path()
+                .strip_prefix(&state.config.server.base_path)
+                .is_some_and(|path| matches!(path.split('/').nth(1), Some("rest" | "admin"))))
+    {
         let mut resp = StatusCode::NO_CONTENT.into_response();
         let headers = resp.headers_mut();
         if let Some(allow_orig) = allowed_origin

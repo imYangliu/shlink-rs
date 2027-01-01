@@ -21,7 +21,8 @@ pub async fn run_generate<W: Write>(
     key: Option<String>,
     key_hash: Option<String>,
 ) -> Result<(), CliError> {
-    let parsed_exp = parse_optional_date(expiration_date.as_deref(), "--expiration-date")?;
+    let parsed_exp =
+        parse_optional_date(io.timezone, expiration_date.as_deref(), "--expiration-date")?;
     let mut roles = Vec::new();
 
     if author_only {

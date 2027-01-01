@@ -123,8 +123,8 @@ export function CreateEditShortUrlModal({
     }
 
     const parsedMaxVisits = maxVisits.trim() ? Number(maxVisits.trim()) : null;
-    if (parsedMaxVisits !== null && (!Number.isInteger(parsedMaxVisits) || parsedMaxVisits < 1 || parsedMaxVisits > 2147483647)) {
-      setError('Max visits must be a positive integer.');
+    if (parsedMaxVisits !== null && (!Number.isInteger(parsedMaxVisits) || parsedMaxVisits < 0 || parsedMaxVisits > 2147483647)) {
+      setError('Max visits must be an integer between 0 and 2147483647.');
       return;
     }
 
@@ -140,7 +140,7 @@ export function CreateEditShortUrlModal({
         const payload: ShortUrlEdition = {
           longUrl: longUrl.trim(),
           tags: mergedTags,
-          title: title.trim() ? title.trim() : null,
+          ...(title !== (editing.title ?? '') && { title: title.trim() || null }),
           ...(validSince !== isoToLocalInputValue(editing.meta.validSince) && { validSince: localInputValueToIso(validSince) }),
           ...(validUntil !== isoToLocalInputValue(editing.meta.validUntil) && { validUntil: localInputValueToIso(validUntil) }),
           maxVisits: parsedMaxVisits,
@@ -326,7 +326,7 @@ export function CreateEditShortUrlModal({
                 <input
                   id="su-max-visits"
                   type="number"
-                  min="1"
+                  min="0"
                   className="input"
                   value={maxVisits}
                   onChange={(e) => setMaxVisits(e.target.value)}

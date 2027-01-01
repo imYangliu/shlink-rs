@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+chrono-tz = { workspace = true, features = ["serde"] }
 hex.workspace = true
 ipnet.workspace = true
 nanoid.workspace = true

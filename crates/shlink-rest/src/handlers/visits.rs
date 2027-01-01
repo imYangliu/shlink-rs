@@ -74,14 +74,14 @@ pub async fn orphan_visits_handler(
             ALL_ITEMS_PER_PAGE
         }
     };
-    let start_date = match query.get_date("startDate") {
+    let start_date = match query.get_date("startDate", state.config.server.timezone) {
         Ok(d) => d,
         Err(e) => {
             errors.push(("startDate".to_string(), e));
             None
         }
     };
-    let end_date = match query.get_date("endDate") {
+    let end_date = match query.get_date("endDate", state.config.server.timezone) {
         Ok(d) => d,
         Err(e) => {
             errors.push(("endDate".to_string(), e));
@@ -144,7 +144,7 @@ pub async fn non_orphan_visits_handler(
     AuthenticatedApiKey(api_key): AuthenticatedApiKey,
     ShlinkQuery(query): ShlinkQuery,
 ) -> Result<Json<VisitsListResponse<VisitDto>>, RestError> {
-    let params = parse_list_visits_params(&query, &state.config.default_domain)?;
+    let params = parse_list_visits_params(&query, &state.config)?;
     let (data, pagination) = run_db(state.db.clone(), move |db| async move {
         db.visits().list_non_orphan_visits(&params, Some(&api_key)).await
     })

@@ -302,6 +302,9 @@ impl VisitRepo {
         max_visits: Option<u64>,
         input: &RecordVisitInput,
     ) -> DbResult<Option<i64>> {
+        if max_visits == Some(0) {
+            return Ok(None);
+        }
         let slot_id: i32 = rand::thread_rng().gen_range(1..=100);
         let visit_date = to_naive_utc(input.date);
 
@@ -329,25 +332,7 @@ impl VisitRepo {
         }
 
         if let Some(limit) = max_visits {
-            let mut sum_stmt = Query::select();
-            sum_stmt
-                .expr_as(
-                    cast_as_bigint(tx.driver(), Expr::cust("COALESCE(SUM(count), 0)")),
-                    Alias::new("total_cnt"),
-                )
-                .from(Alias::new("short_url_visits_counts"))
-                .and_where(Expr::col(Alias::new("short_url_id")).eq(short_url_id));
-            let sum_row = tx
-                .select_optional(
-                    &sum_stmt,
-                    "SELECT CAST(COALESCE(SUM([count]), 0) AS BIGINT) AS total_cnt FROM short_url_visits_counts WHERE short_url_id = @P1",
-                    &[MssqlParam::I64(short_url_id)],
-                )
-                .await?;
-            let current_total = match sum_row {
-                Some(r) => u64::try_from(r.get_i64("total_cnt")?.max(0)).unwrap_or(0),
-                None => 0,
-            };
+            let current_total = locked_visit_count(&mut tx, short_url_id).await?;
             if current_total >= limit {
                 tx.rollback().await?;
                 return Ok(None);
@@ -1048,6 +1033,43 @@ impl VisitRepo {
         Ok(deleted)
     }
 
+    /// Backfill in bounded pages, marking unresolvable addresses for explicit retries.
+    pub async fn locate_unlocated_visits(
+        &self,
+        retry: bool,
+        all: bool,
+        resolve: impl Fn(&str) -> Option<VisitLocationDto>,
+    ) -> DbResult<(u64, u64)> {
+        let empty = VisitLocationDto { is_empty: true, ..Default::default() };
+        let (mut after_id, mut located, mut ignored) = (0, 0, 0);
+        loop {
+            let batch = self.find_unlocated_visits(retry, all, after_id, 500).await?;
+            if batch.is_empty() {
+                return Ok((located, ignored));
+            }
+            for visit in batch {
+                after_id = visit.id;
+                let location = visit
+                    .remote_addr
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|ip| {
+                        !matches!(
+                            *ip,
+                            "" | shlink_core::LOCALHOST_IPV4 | shlink_core::LOCALHOST_IPV6
+                        )
+                    })
+                    .and_then(&resolve);
+                if location.is_some() {
+                    located += 1;
+                } else {
+                    ignored += 1;
+                }
+                self.set_visit_location(visit.id, location.as_ref().unwrap_or(&empty)).await?;
+            }
+        }
+    }
+
     pub async fn find_unlocated_visits(
         &self,
         retry: bool,
@@ -1234,6 +1256,29 @@ impl VisitRepo {
             None => Ok(0),
         }
     }
+}
+
+async fn locked_visit_count(tx: &mut DbTx<'_>, short_url_id: i64) -> DbResult<u64> {
+    let mut sum_stmt = Query::select();
+    sum_stmt
+        .expr_as(
+            cast_as_bigint(tx.driver(), Expr::cust("COALESCE(SUM(count), 0)")),
+            Alias::new("total_cnt"),
+        )
+        .from(Alias::new("short_url_visits_counts"))
+        .and_where(Expr::col(Alias::new("short_url_id")).eq(short_url_id));
+    let sum_row = tx
+                .select_optional(
+                    &sum_stmt,
+                    "SELECT CAST(COALESCE(SUM([count]), 0) AS BIGINT) AS total_cnt FROM short_url_visits_counts WHERE short_url_id = @P1",
+                    &[MssqlParam::I64(short_url_id)],
+                )
+                .await?;
+    let current_total = match sum_row {
+        Some(r) => u64::try_from(r.get_i64("total_cnt")?.max(0)).unwrap_or(0),
+        None => 0,
+    };
+    Ok(current_total)
 }
 
 async fn insert_visit_location_tx(tx: &mut DbTx<'_>, loc: &VisitLocationDto) -> DbResult<i64> {

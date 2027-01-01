@@ -3,10 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::Utc;
-use shlink_core::{
-    ALL_ITEMS_PER_PAGE, AppConfig, LOCALHOST_IPV4, LOCALHOST_IPV6, ListOrphanVisitsParams,
-    ListVisitsParams, VisitLocationDto,
-};
+use shlink_core::{ALL_ITEMS_PER_PAGE, AppConfig, ListOrphanVisitsParams, ListVisitsParams};
 use shlink_db::DatabasePool;
 use shlink_integrations::{
     GeoIpReader, GeoLiteDownloader, GeoLiteUpdateDecision, RedisClient,
@@ -28,8 +25,13 @@ pub async fn run_orphan<W: Write>(
     end_date: Option<String>,
     format: VisitsFormat,
 ) -> Result<(), CliError> {
-    let date_range =
-        parse_date_range(start_date.as_deref(), end_date.as_deref(), "--start-date", "--end-date")?;
+    let date_range = parse_date_range(
+        io.timezone,
+        start_date.as_deref(),
+        end_date.as_deref(),
+        "--start-date",
+        "--end-date",
+    )?;
     let orphan_type = visit_type.map(Into::into);
     let per_page = if format == VisitsFormat::Full { ALL_ITEMS_PER_PAGE } else { 1000 };
     let mut page = 1_u64;
@@ -70,8 +72,13 @@ pub async fn run_non_orphan<W: Write>(
     end_date: Option<String>,
     format: VisitsFormat,
 ) -> Result<(), CliError> {
-    let date_range =
-        parse_date_range(start_date.as_deref(), end_date.as_deref(), "--start-date", "--end-date")?;
+    let date_range = parse_date_range(
+        io.timezone,
+        start_date.as_deref(),
+        end_date.as_deref(),
+        "--start-date",
+        "--end-date",
+    )?;
     let per_page = if format == VisitsFormat::Full { ALL_ITEMS_PER_PAGE } else { 1000 };
     let mut page = 1_u64;
 
@@ -273,49 +280,10 @@ pub async fn run_locate<W: Write>(
     }
 
     let reader = GeoIpReader::from_file(db_path)?;
-    let empty_loc = VisitLocationDto::new(
-        String::new(),
-        String::new(),
-        String::new(),
-        0.0,
-        0.0,
-        String::new(),
-        String::new(),
-    );
-
-    let mut after_id = 0_i64;
-    let mut located_count = 0_u64;
-    let mut ignored_count = 0_u64;
-
-    loop {
-        let batch = pool.visits().find_unlocated_visits(retry, all, after_id, 500).await?;
-        if batch.is_empty() {
-            break;
-        }
-
-        for visit in batch {
-            after_id = after_id.max(visit.id);
-            let Some(ref ip) = visit.remote_addr else {
-                pool.visits().set_visit_location(visit.id, &empty_loc).await?;
-                ignored_count += 1;
-                continue;
-            };
-            let trimmed = ip.trim();
-            if trimmed.is_empty() || trimmed == LOCALHOST_IPV4 || trimmed == LOCALHOST_IPV6 {
-                pool.visits().set_visit_location(visit.id, &empty_loc).await?;
-                ignored_count += 1;
-                continue;
-            }
-
-            if let Ok(Some(loc)) = reader.resolve_ip_str(trimmed) {
-                pool.visits().set_visit_location(visit.id, &loc).await?;
-                located_count += 1;
-            } else {
-                pool.visits().set_visit_location(visit.id, &empty_loc).await?;
-                ignored_count += 1;
-            }
-        }
-    }
+    let (located_count, ignored_count) = pool
+        .visits()
+        .locate_unlocated_visits(retry, all, |ip| reader.resolve_ip_str(ip).ok().flatten())
+        .await?;
 
     writeln!(
         io.out,

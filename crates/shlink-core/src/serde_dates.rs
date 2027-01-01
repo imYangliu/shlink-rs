@@ -1,4 +1,5 @@
-use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc};
+pub use chrono_tz::Tz;
 
 /// Format a UTC `DateTime` in PHP Atom format (`YYYY-MM-DDTHH:MM:SS+00:00`).
 #[must_use]
@@ -10,6 +11,12 @@ pub fn format_atom(dt: &DateTime<Utc>) -> String {
 /// Accepts full RFC 3339 timestamps as well as `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DD` (midnight UTC).
 #[must_use]
 pub fn parse_iso_datetime(raw: &str) -> Option<DateTime<Utc>> {
+    parse_in_timezone(raw, Tz::UTC)
+}
+
+/// Explicit offsets win. Reject ambiguous and nonexistent local times at DST changes.
+#[must_use]
+pub fn parse_in_timezone(raw: &str, zone: Tz) -> Option<DateTime<Utc>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -21,12 +28,12 @@ pub fn parse_iso_datetime(raw: &str) -> Option<DateTime<Utc>> {
 
     for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"] {
         if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return Some(ndt.and_utc());
+            return zone.from_local_datetime(&ndt).single().map(|dt| dt.to_utc());
         }
     }
 
     if let Ok(nd) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-        return nd.and_hms_opt(0, 0, 0).map(|ndt| ndt.and_utc());
+        return zone.from_local_datetime(&nd.and_hms_opt(0, 0, 0)?).single().map(|dt| dt.to_utc());
     }
 
     None
@@ -88,6 +95,26 @@ pub mod opt_atom_date {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_dates_respect_zone_offsets_and_dst() {
+        let zone = chrono_tz::Asia::Shanghai;
+        for raw in [
+            "2027-01-01",
+            "2027-01-01 00:00:00",
+            "2027-01-01T00:00:00",
+            "2027-01-01T00:00:00+08:00",
+            "2026-12-31T16:00:00Z",
+        ] {
+            assert_eq!(
+                super::parse_in_timezone(raw, zone),
+                super::parse_iso_datetime("2026-12-31T16:00:00Z")
+            );
+        }
+        for raw in ["2026-03-08 02:30:00", "2026-11-01 01:30:00"] {
+            assert!(super::parse_in_timezone(raw, chrono_tz::America::New_York).is_none());
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -36,8 +36,10 @@ pub async fn run_create<W: Write>(
 ) -> Result<(), CliError> {
     let raw_long_url =
         io.require_or_prompt(long_url, "Which URL do you want to shorten?", "longUrl")?;
-    let parsed_valid_since = parse_optional_date(valid_since.as_deref(), "--valid-since")?;
-    let parsed_valid_until = parse_optional_date(valid_until.as_deref(), "--valid-until")?;
+    let parsed_valid_since =
+        parse_optional_date(io.timezone, valid_since.as_deref(), "--valid-since")?;
+    let parsed_valid_until =
+        parse_optional_date(io.timezone, valid_until.as_deref(), "--valid-until")?;
 
     let mut resolved_title = title.filter(|t| !t.trim().is_empty());
     let mut title_was_auto_resolved = false;
@@ -117,7 +119,9 @@ pub async fn run_edit<W: Write>(
 
     let tri_valid_since = if clear_valid_since {
         TriState::Null
-    } else if let Some(dt) = parse_optional_date(valid_since.as_deref(), "--valid-since")? {
+    } else if let Some(dt) =
+        parse_optional_date(io.timezone, valid_since.as_deref(), "--valid-since")?
+    {
         TriState::Value(dt)
     } else {
         TriState::Missing
@@ -125,7 +129,9 @@ pub async fn run_edit<W: Write>(
 
     let tri_valid_until = if clear_valid_until {
         TriState::Null
-    } else if let Some(dt) = parse_optional_date(valid_until.as_deref(), "--valid-until")? {
+    } else if let Some(dt) =
+        parse_optional_date(io.timezone, valid_until.as_deref(), "--valid-until")?
+    {
         TriState::Value(dt)
     } else {
         TriState::Missing
@@ -134,6 +140,8 @@ pub async fn run_edit<W: Write>(
     let tri_max_visits = if clear_max_visits {
         TriState::Null
     } else if let Some(mv) = max_visits {
+        i32::try_from(mv)
+            .map_err(|_| CliError::InvalidInput("--max-visits must be in 0..=2147483647".into()))?;
         TriState::Value(mv)
     } else {
         TriState::Missing
@@ -163,7 +171,7 @@ pub async fn run_edit<W: Write>(
         None
     };
 
-    let edition = ShortUrlEdition {
+    let mut edition = ShortUrlEdition {
         long_url: validated_long_url,
         valid_since: tri_valid_since,
         valid_until: tri_valid_until,
@@ -175,6 +183,20 @@ pub async fn run_edit<W: Write>(
         forward_query: resolved_forward_query,
     };
 
+    if config.url_shortener.auto_resolve_titles
+        && edition.long_url.is_some()
+        && !edition.title.is_provided()
+        && let Some(current) = pool.short_urls().find_one(&identifier, None).await?
+        && let Ok(resolver) = TitleResolver::new()
+    {
+        resolver
+            .refresh_edition(
+                &mut edition,
+                &current.original_url,
+                current.title.is_some() && !current.title_was_auto_resolved,
+            )
+            .await;
+    }
     let updated = pool.short_urls().update(&identifier, &edition, None).await?;
     let stringifier = ShortUrlStringifier::from_config(
         &config.default_domain,
@@ -228,8 +250,13 @@ pub async fn run_list<W: Write>(
     show_domain: bool,
     show_api_key: bool,
 ) -> Result<(), CliError> {
-    let date_range =
-        parse_date_range(start_date.as_deref(), end_date.as_deref(), "--start-date", "--end-date")?;
+    let date_range = parse_date_range(
+        io.timezone,
+        start_date.as_deref(),
+        end_date.as_deref(),
+        "--start-date",
+        "--end-date",
+    )?;
     let parsed_order = Ordering::<ShortUrlOrderableField>::from_optional_str(order_by.as_deref());
     if let Some(raw) = order_by.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && parsed_order.field.is_none()
@@ -418,8 +445,13 @@ pub async fn run_visits<W: Write>(
 ) -> Result<(), CliError> {
     let code =
         io.require_or_prompt(short_code, "Which short code do you want to use?", "shortCode")?;
-    let date_range =
-        parse_date_range(start_date.as_deref(), end_date.as_deref(), "--start-date", "--end-date")?;
+    let date_range = parse_date_range(
+        io.timezone,
+        start_date.as_deref(),
+        end_date.as_deref(),
+        "--start-date",
+        "--end-date",
+    )?;
     let identifier = ShortUrlIdentifier::new(code, domain);
 
     let per_page = if format == VisitsFormat::Full { ALL_ITEMS_PER_PAGE } else { 1000 };

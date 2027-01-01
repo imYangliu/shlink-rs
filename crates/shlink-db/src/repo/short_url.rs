@@ -363,22 +363,7 @@ impl ShortUrlRepo {
             };
 
             attach_tags_tx(&mut tx, id, &normalized_tags).await?;
-            let rules: Vec<_> = imported
-                .redirect_rules
-                .iter()
-                .map(|r| shlink_core::SetShortUrlRedirectRule {
-                    long_url: r.long_url.clone(),
-                    conditions: r
-                        .conditions
-                        .iter()
-                        .map(|c| shlink_core::RedirectCondition {
-                            condition_type: c.condition_type,
-                            match_key: c.match_key.clone(),
-                            match_value: c.match_value.clone(),
-                        })
-                        .collect(),
-                })
-                .collect();
+            let rules = imported.rules_for_update();
             super::redirect_rule::RedirectRuleRepo::insert_rules(&mut tx, id, &rules).await?;
             tx.commit().await?;
 

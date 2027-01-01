@@ -121,8 +121,11 @@ async fn all_11_redirect_condition_types_and_geolite_mmdb_lookup() {
         },
     ]);
     let geo_reader = GeoIpReader::from_bytes(mmdb_bytes).expect("valid test mmdb");
-
     let mut cfg = test_sqlite_config();
+    cfg.geolite.strategies = vec![
+        shlink_core::config::GeolocationStrategy::Cloudflare,
+        shlink_core::config::GeolocationStrategy::GeoLite2,
+    ];
     cfg.server.trusted_proxies = vec!["127.0.0.1".into()];
     let db = setup_sqlite_pool(None).await;
     seed_api_key(&db, "admin-key", "admin", Vec::new()).await;
@@ -273,6 +276,22 @@ async fn all_11_redirect_condition_types_and_geolite_mmdb_lookup() {
         visits.iter().any(|v| v["visitLocation"]["countryCode"] == "JP"
             && v["visitLocation"]["cityName"] == "Tokyo")
     );
+
+    // The trusted proxy wins over the MMDB, except for unknown country sentinels.
+    for (country, expected) in [
+        ("JP", "https://japan.example/jp"),
+        ("XX", "https://madrid.example/es"),
+        ("T1", "https://madrid.example/es"),
+    ] {
+        let r = client
+            .get(format!("{}/rules11", server.base_url))
+            .header("X-Forwarded-For", "198.51.100.42")
+            .header("cf-ipcountry", country)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.headers()[header::LOCATION], expected);
+    }
 
     // Case 3: Wildcard IP 11.22.33.44
     let r = client

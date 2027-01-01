@@ -692,8 +692,8 @@ export function ShortUrlsPage() {
           <span className="mono text-sm">{deletingItem?.longUrl}</span>)?
         </p>
         <p className="muted-text text-xs mt-2">
-          Note: Shlink enforces a deletion visits threshold (default 15 visits). Short URLs
-          exceeding the threshold return <code>422 invalid-short-url-deletion</code>.
+          Deletion protection is off by default. If configured, short URLs
+          at or above the visit threshold return <code>422 invalid-short-url-deletion</code>.
         </p>
       </Modal>
     </div>

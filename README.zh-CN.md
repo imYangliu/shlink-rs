@@ -39,7 +39,7 @@
 - **完整支持 5 种数据库**：SQLite（默认零配置，自动启用 WAL 模式）、PostgreSQL、MySQL、MariaDB（`sqlx`）与 Microsoft SQL Server / MSSQL（`tiberius` + `bb8`），服务启动时自动执行数据库迁移。
 - **丰富的短链与路由能力**：自定义短码、多段路径短码、路径前缀、`validSince` / `validUntil`、`maxVisits`、多域名独立未命中跳转（`base_url`、`regular_404`、`invalid_short_url`）、11 种动态重定向条件（`device`、`browser`、`language`、`query-param`、`any-value-query-param`、`valueless-query-param`、`ip-address`、`geolocation-country-code`、`geolocation-city-name`、`before-date`、`after-date`）、内置二维码生成（`PNG`、`SVG`、`WebP`）、1×1 GIF 追踪像素、动态 `/robots.txt` 以及带 SSRF 防护的 HTML `<title>` 自动抓取。
 - **隐私友好统计与 GeoIP**：区分正常访问与孤儿访问，支持 MaxMind GeoLite2-City 自动下载与 IP 定位（`visit:download-db` / `visit:locate`），默认开启 IP 匿名化（`ANONYMIZE_REMOTE_ADDR=true`）并提供细粒度追踪禁用选项。
-- **生态集成与数据导入**：支持 Redis 缓存与 Pub/Sub、Mercure 实时推送、RabbitMQ AMQP 消息、Matomo 统计（实时推送与历史回填）、Webhook（可选 HMAC 签名密钥），以及来自 `shlink`、`bitly`、`yourls`、`csv` 的幂等短链/访问导入。
+- **生态集成与数据导入** 支持 Redis Pub/Sub 和 GeoLite2 分布式锁、Mercure、RabbitMQ、Matomo 及可选 HMAC 签名的 Webhooks。Shlink 可从在线 REST API 或 JSON 导入。`bitly`、`yourls`、`csv` 仅解析本地或 URL 提供的导出文件。暂不支持 Kutt。
 - **单二进制 CLI + 服务一体**：内置 34 个对齐原版 `bin/cli` 的子命令，全部环境变量均支持 `<KEY>_FILE` 密钥文件回退机制。
 
 ## 性能对比
@@ -275,12 +275,12 @@ curl -X POST http://localhost:8080/rest/v3/short-urls \
 | `HOST` | `0.0.0.0` | 监听地址 |
 | `PORT` | `8080` | 监听端口 |
 | `DEFAULT_DOMAIN` | `localhost:<PORT>` | 默认短链域名（含端口） |
-| `IS_HTTPS_ENABLED` | `false` | 默认生成的短链是否使用 `https://` |
+| `IS_HTTPS_ENABLED` | `true` | 默认生成的短链是否使用 `https://` |
 | `BASE_PATH` | `""` | 可选子路径前缀（例如 `/shlink`） |
 | `WEB_UI_ENABLED` | `false`（设置了 `WEB_UI_DIR` 时为 `true`） | 是否在 `/admin` 启用管理后台（兼容旧别名 `EMBEDDED_WEB_UI_ENABLED`） |
 | `WEB_UI_DIR` | — | 外置 `web/dist` 静态目录路径（在 `/admin` 下托管） |
 | `INITIAL_API_KEY` | — | 若数据库无任何密钥，启动时自动创建的初始 API Key |
-| `TIMEZONE` | `UTC` | 服务时区 |
+| `TIMEZONE` | `UTC` | IANA 时区，用于无偏移的 REST、CLI 日期及日期规则。显式偏移优先。夏令时重复或缺失的本地时间需写明偏移。 |
 | `LOGS_FORMAT` | `console` | 日志格式（`console` 或 `json`） |
 | `RUST_LOG` | `info,shlink_rs=debug,shlink_rest=debug` | 日志级别过滤（非 `serve` 子命令默认为 `warn`） |
 | `TRUSTED_PROXIES` | — | 可信代理 IP/CIDR 逗号分隔列表，或固定正整数代理跳数 |
@@ -309,13 +309,13 @@ curl -X POST http://localhost:8080/rest/v3/short-urls \
 | `MULTI_SEGMENT_SLUGS_ENABLED` | `false` | 允许自定义短码包含 `/`（别名：`MULTI_SEGMENT_CUSTOM_SLUGS_ENABLED`） |
 | `SHORT_URL_TRAILING_SLASH` | `false` | 允许短链带末尾斜杠（别名：`TRAILING_SLASH_ENABLED`） |
 | `REDIRECT_EXTRA_PATH_MODE` | `default` | 附加路径处理模式（`default`、`append`、`ignore`） |
-| `REDIRECT_STATUS_CODE` | `302` | 重定向状态码（`301`、`302`、`307`、`308`） |
+| `REDIRECT_STATUS_CODE` | `302` | 301/302 仅允许 GET、HEAD。307/308 支持保留请求方法。像素、二维码与 robots.txt 仅允许 GET、HEAD。 |
 | `REDIRECT_CACHE_LIFETIME` | `30` | 重定向缓存时长（秒） |
 | `REDIRECT_CACHE_VISIBILITY` | `private` | `Cache-Control` 可见性（`private` 或 `public`） |
 | `DEFAULT_BASE_URL_REDIRECT` | — | 访问 `/` 时的默认跳转地址 |
 | `DEFAULT_REGULAR_404_REDIRECT` | — | 常规 404 的默认跳转地址 |
 | `DEFAULT_INVALID_SHORT_URL_REDIRECT` | — | 无效短码的默认跳转地址 |
-| `DELETE_SHORT_URL_THRESHOLD` | `15` | 删除短链的安全访问阈值（设为空/`false` 可禁用） |
+| `DELETE_SHORT_URL_THRESHOLD` | — | 默认不检查。显式设置整数后，访问量达到阈值时阻止删除。空值、`false`、`null`、`none`、`disabled` 均禁用检查。 |
 
 ### 访问追踪、GeoLite2、CORS 与 Robots
 
@@ -329,9 +329,10 @@ curl -X POST http://localhost:8080/rest/v3/short-urls \
 | `DISABLE_REFERRER_TRACKING` | `false` | 不记录 HTTP `Referer` |
 | `DISABLE_UA_TRACKING` | `false` | 不记录 `User-Agent` |
 | `DISABLE_TRACKING_FROM` | — | 排除追踪的 IP/CIDR/通配符逗号分隔列表 |
+| `GEOLOCATION_STRATEGIES` | `geolite2` | 按顺序尝试，例如 `cloudflare,geolite2`。仅信任来自 `TRUSTED_PROXIES` 的 CF 头。未知策略会阻止启动。 |
 | `GEOLITE_LICENSE_KEY` | — | 用于下载 GeoLite2-City 的 MaxMind 许可证密钥 |
 | `GEOLITE_DB_PATH` | `data/GeoLite2-City.mmdb` | 本地 GeoLite2 `.mmdb` 文件路径 |
-| `SKIP_INITIAL_GEOLITE_DOWNLOAD` | `false` | 跳过启动时的自动 GeoLite2 下载 |
+| `SKIP_INITIAL_GEOLITE_DOWNLOAD` | `false` | 跳过启动及每日自动下载。 |
 | `CORS_ALLOW_ORIGIN` | `*` | `*`、`<origin>`、`<authority_whitelist>` 或逗号分隔来源列表 |
 | `CORS_ALLOW_CREDENTIALS` | `false` | 是否返回 `Access-Control-Allow-Credentials: true` |
 | `CORS_MAX_AGE` | `3600` | 预检请求缓存时间（秒） |
@@ -408,6 +409,12 @@ make db-down
 - 若安装了 Playwright 与 Chromium，可先执行 `cargo build --bin shlink-rs`，再运行 `node scripts/admin-browser.cjs` 对内置管理后台执行真实浏览器冒烟测试。
 
 ## 生产运维与升级说明
+
+- **升级前检查** 默认生成 HTTPS 短链。纯 HTTP 部署需显式设置 `IS_HTTPS_ENABLED=false`。要保留原有的删除保护，请显式设置 `DELETE_SHORT_URL_THRESHOLD=15`。`maxVisits=0` 会立即停用短链，设为 `null` 可清除限制。
+- **定位与隐私** 使用 GeoLite2、配置许可证且允许 IP 追踪时，服务启动和每 24 小时检查一次文件，缺失或修改时间超过 30 天就下载，热替换后回填未定位访问。禁用追踪或 IP 追踪后，定位不参与重定向。边缘代理必须覆盖客户端提供的 CF 头。IPv6 默认匿名化到 /48，Matomo 仅接收经过追踪策略处理的地址。
+- **兼容性** 保留自定义域名端口，保护 `admin`、`rest`、`robots.txt` 等保留路径。保留 Webhooks 和 `GET /{shortCode}/qr-code`。受限密钥请求 Mercure 信息返回 `501 mercure-not-configured`。
+- **消息与缓存** Redis 仅支持直连的 Pub/Sub 和 GeoLite2 分布式锁，无通用查询缓存、Sentinel 或 Cluster。RabbitMQ 使用同名持久化 direct exchange 和队列、空路由键以及原始 JSON 载荷。升级前请迁移旧 fanout exchange，并调整依赖外层包装的消费者。
+- **重复导入** Shlink 导入将替换已有导入短链的规则，包括清空规则。域名重定向仅补齐目标端的空字段。
 
 - **API 密钥安全**：初始化完成后请移除 `INITIAL_API_KEY`，并轮换历史上可能泄露或曾用于初始种子的密钥。启动迁移会自动脱敏历史上与自身哈希一致的明文 Key 名称，但无法吊销已泄露的副本；内置管理后台会清理旧版持久化存储，默认仅在内存中保存会话凭据，登出或刷新即清空。
 - **数据库 TLS 校验**：生产环境建议为网络数据库开启 `DB_USE_ENCRYPTION=true` 以启用经校验的 TLS，并可通过 `DB_TLS_CA` 指定 PEM CA 证书路径。

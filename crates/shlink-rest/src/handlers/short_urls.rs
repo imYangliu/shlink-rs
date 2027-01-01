@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use shlink_core::serde_dates::parse_iso_datetime;
+use shlink_core::serde_dates::{Tz, parse_in_timezone};
 use shlink_core::{
     CoreError, DEFAULT_SHORT_URLS_ITEMS_PER_PAGE, DateRange, ListShortUrlsParams, Ordering,
     Pagination, RedirectCondition, RedirectConditionType, SetShortUrlRedirectRule,
@@ -87,14 +87,14 @@ pub async fn list_short_urls_handler(
             DEFAULT_SHORT_URLS_ITEMS_PER_PAGE
         }
     };
-    let start_date = match query.get_date("startDate") {
+    let start_date = match query.get_date("startDate", state.config.server.timezone) {
         Ok(d) => d,
         Err(e) => {
             errors.push(("startDate".to_string(), e));
             None
         }
     };
-    let end_date = match query.get_date("endDate") {
+    let end_date = match query.get_date("endDate", state.config.server.timezone) {
         Ok(d) => d,
         Err(e) => {
             errors.push(("endDate".to_string(), e));
@@ -284,23 +284,28 @@ fn parse_creation_input(
         }
     };
 
-    let valid_since = parse_opt_date_field(body, "validSince", &mut errors);
-    let valid_until = parse_opt_date_field(body, "validUntil", &mut errors);
+    let valid_since =
+        parse_opt_date_field(state.config.server.timezone, body, "validSince", &mut errors);
+    let valid_until =
+        parse_opt_date_field(state.config.server.timezone, body, "validUntil", &mut errors);
 
     let max_visits = match body.get("maxVisits") {
         None | Some(Value::Null) => None,
         Some(Value::Number(n)) => match n.as_u64() {
-            Some(v) if v >= 1 && i32::try_from(v).is_ok() => Some(v),
+            Some(v) if i32::try_from(v).is_ok() => Some(v),
             _ => {
                 errors.push((
                     "maxVisits".to_string(),
-                    "maxVisits must be an integer >= 1".to_string(),
+                    "maxVisits must be an integer in 0..=2147483647".to_string(),
                 ));
                 None
             }
         },
         Some(_) => {
-            errors.push(("maxVisits".to_string(), "maxVisits must be an integer >= 1".to_string()));
+            errors.push((
+                "maxVisits".to_string(),
+                "maxVisits must be an integer in 0..=2147483647".to_string(),
+            ));
             None
         }
     };
@@ -360,7 +365,7 @@ fn parse_creation_input(
     let short_code_length = match body.get("shortCodeLength") {
         None | Some(Value::Null) => None,
         Some(Value::Number(n)) => match n.as_u64() {
-            Some(v) if v >= 1 && i32::try_from(v).is_ok() => usize::try_from(v).ok(),
+            Some(v) if i32::try_from(v).is_ok() => usize::try_from(v).ok(),
             _ => {
                 errors.push((
                     "shortCodeLength".to_string(),
@@ -417,6 +422,7 @@ fn parse_creation_input(
 }
 
 fn parse_opt_date_field(
+    zone: Tz,
     body: &Map<String, Value>,
     field: &str,
     errors: &mut Vec<(String, String)>,
@@ -425,7 +431,7 @@ fn parse_opt_date_field(
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.trim().is_empty() => None,
         Some(Value::String(s)) => {
-            if let Some(dt) = parse_iso_datetime(s) {
+            if let Some(dt) = parse_in_timezone(s, zone) {
                 Some(dt)
             } else {
                 errors.push((
@@ -443,6 +449,7 @@ fn parse_opt_date_field(
 }
 
 fn parse_tristate_date_field(
+    zone: Tz,
     body: &Map<String, Value>,
     field: &str,
     errors: &mut Vec<(String, String)>,
@@ -452,7 +459,7 @@ fn parse_tristate_date_field(
         Some(Value::Null) => TriState::Null,
         Some(Value::String(s)) if s.trim().is_empty() => TriState::Null,
         Some(Value::String(s)) => {
-            if let Some(dt) = parse_iso_datetime(s) {
+            if let Some(dt) = parse_in_timezone(s, zone) {
                 TriState::Value(dt)
             } else {
                 errors.push((
@@ -551,7 +558,7 @@ pub async fn short_url_wildcard_get(
         }
         ShortUrlSubRoute::Visits(short_code) => {
             let identifier = identifier_from_query(short_code, &query, &state);
-            let params = parse_list_visits_params(&query, &state.config.default_domain)?;
+            let params = parse_list_visits_params(&query, &state.config)?;
             let (data, pagination) = run_db(state.db.clone(), move |db| async move {
                 db.visits().list_short_url_visits(&identifier, &params, Some(&api_key)).await
             })
@@ -597,7 +604,32 @@ pub async fn short_url_wildcard_patch(
     match classify_short_url_rest(&rest, state.config.url_shortener.multi_segment_slugs_enabled)? {
         ShortUrlSubRoute::ShortUrl(short_code) => {
             let identifier = identifier_from_query(short_code, &query, &state);
-            let edition = parse_edition_input(&body)?;
+            let mut edition = parse_edition_input(state.config.server.timezone, &body)?;
+            if state.config.url_shortener.auto_resolve_titles
+                && edition.long_url.is_some()
+                && !edition.title.is_provided()
+            {
+                let lookup = identifier.clone();
+                let key = api_key.clone();
+                let current = run_db(state.db.clone(), move |db| async move {
+                    db.short_urls().find_one(&lookup, Some(&key)).await
+                })
+                .await?
+                .ok_or_else(|| {
+                    RestError(CoreError::ShortUrlNotFound {
+                        short_code: identifier.short_code.clone(),
+                        domain: identifier.domain.clone(),
+                    })
+                })?;
+                state
+                    .title_resolver
+                    .refresh_edition(
+                        &mut edition,
+                        &current.original_url,
+                        current.title.is_some() && !current.title_was_auto_resolved,
+                    )
+                    .await;
+            }
             let updated = run_db(state.db.clone(), move |db| async move {
                 db.short_urls().update(&identifier, &edition, Some(&api_key)).await
             })
@@ -674,7 +706,7 @@ pub async fn short_url_wildcard_delete(
 }
 
 #[allow(clippy::too_many_lines)]
-fn parse_edition_input(body: &Map<String, Value>) -> Result<ShortUrlEdition, RestError> {
+fn parse_edition_input(zone: Tz, body: &Map<String, Value>) -> Result<ShortUrlEdition, RestError> {
     let mut errors = Vec::new();
 
     let long_url = match body.get("longUrl") {
@@ -692,18 +724,18 @@ fn parse_edition_input(body: &Map<String, Value>) -> Result<ShortUrlEdition, Res
         }
     };
 
-    let valid_since = parse_tristate_date_field(body, "validSince", &mut errors);
-    let valid_until = parse_tristate_date_field(body, "validUntil", &mut errors);
+    let valid_since = parse_tristate_date_field(zone, body, "validSince", &mut errors);
+    let valid_until = parse_tristate_date_field(zone, body, "validUntil", &mut errors);
 
     let max_visits = match body.get("maxVisits") {
         None => TriState::Missing,
         Some(Value::Null) => TriState::Null,
         Some(Value::Number(n)) => match n.as_u64() {
-            Some(v) if v >= 1 && i32::try_from(v).is_ok() => TriState::Value(v),
+            Some(v) if i32::try_from(v).is_ok() => TriState::Value(v),
             _ => {
                 errors.push((
                     "maxVisits".to_string(),
-                    "maxVisits must be an integer >= 1".to_string(),
+                    "maxVisits must be an integer in 0..=2147483647".to_string(),
                 ));
                 TriState::Missing
             }
@@ -711,7 +743,7 @@ fn parse_edition_input(body: &Map<String, Value>) -> Result<ShortUrlEdition, Res
         Some(_) => {
             errors.push((
                 "maxVisits".to_string(),
-                "maxVisits must be an integer >= 1 or null".to_string(),
+                "maxVisits must be an integer in 0..=2147483647 or null".to_string(),
             ));
             TriState::Missing
         }
@@ -791,7 +823,7 @@ async fn handle_set_redirect_rules(
     body: &Map<String, Value>,
 ) -> Result<Response, RestError> {
     let identifier = identifier_from_query(short_code, query, state);
-    let rules = parse_redirect_rules_payload(body)?;
+    let rules = parse_redirect_rules_payload(body, state.config.server.timezone)?;
     let id_lookup = identifier.clone();
     let key_lookup = api_key.clone();
     let (short_url, saved) = run_db(state.db.clone(), move |db| async move {
@@ -820,6 +852,7 @@ async fn handle_set_redirect_rules(
 #[allow(clippy::too_many_lines)]
 fn parse_redirect_rules_payload(
     body: &Map<String, Value>,
+    timezone: Tz,
 ) -> Result<Vec<SetShortUrlRedirectRule>, RestError> {
     let mut errors = Vec::new();
     let Some(Value::Array(raw_rules)) = body.get("redirectRules") else {
@@ -935,7 +968,7 @@ fn parse_redirect_rules_payload(
             );
             if value_required {
                 match match_value.as_deref() {
-                    Some(v) if !v.is_empty() && cond_type.is_valid_value(v) => {}
+                    Some(v) if !v.is_empty() && cond_type.is_valid_in_zone(v, timezone) => {}
                     _ => {
                         errors.push((
                             format!("redirectRules[{r_idx}].conditions[{c_idx}].matchValue"),

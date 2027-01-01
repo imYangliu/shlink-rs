@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::ip::{ip_matches_pattern, is_static_ip_cidr_or_wildcard};
+#[cfg(test)]
 use crate::serde_dates::parse_iso_datetime;
 use crate::user_agent::{Browser, DeviceType, match_language};
 use crate::visit::VisitLocationDto;
@@ -83,13 +84,20 @@ impl RedirectConditionType {
     /// Validate a condition's `matchValue` against the condition type rules.
     #[must_use]
     pub fn is_valid_value(self, value: &str) -> bool {
+        self.is_valid_in_zone(value, chrono_tz::UTC)
+    }
+
+    #[must_use]
+    pub fn is_valid_in_zone(self, value: &str, timezone: chrono_tz::Tz) -> bool {
         match self {
             Self::Device => DeviceType::from_str_opt(value).is_some(),
             Self::Browser => Browser::from_str_opt(value).is_some(),
             Self::IpAddress => is_static_ip_cidr_or_wildcard(value),
             Self::GeolocationCountryCode => ISO_COUNTRY_CODES.contains(&value),
             Self::QueryParam => !value.is_empty(),
-            Self::BeforeDate | Self::AfterDate => parse_iso_datetime(value).is_some(),
+            Self::BeforeDate | Self::AfterDate => {
+                crate::serde_dates::parse_in_timezone(value, timezone).is_some()
+            }
             Self::Language
             | Self::AnyValueQueryParam
             | Self::ValuelessQueryParam
@@ -178,13 +186,21 @@ impl RedirectCondition {
                 ctx.geolocation.is_some_and(|loc| loc.city_name.eq_ignore_ascii_case(expected))
             }
             RedirectConditionType::BeforeDate => {
-                let Some(date) = self.match_value.as_deref().and_then(parse_iso_datetime) else {
+                let Some(date) = self
+                    .match_value
+                    .as_deref()
+                    .and_then(|v| crate::serde_dates::parse_in_timezone(v, ctx.timezone))
+                else {
                     return false;
                 };
                 ctx.now < date
             }
             RedirectConditionType::AfterDate => {
-                let Some(date) = self.match_value.as_deref().and_then(parse_iso_datetime) else {
+                let Some(date) = self
+                    .match_value
+                    .as_deref()
+                    .and_then(|v| crate::serde_dates::parse_in_timezone(v, ctx.timezone))
+                else {
                     return false;
                 };
                 ctx.now > date
@@ -250,6 +266,7 @@ pub struct RedirectContext<'a> {
     pub remote_ip: Option<&'a str>,
     pub geolocation: Option<&'a VisitLocationDto>,
     pub now: DateTime<Utc>,
+    pub timezone: chrono_tz::Tz,
 }
 
 impl Default for RedirectContext<'_> {
@@ -261,6 +278,7 @@ impl Default for RedirectContext<'_> {
             remote_ip: None,
             geolocation: None,
             now: Utc::now(),
+            timezone: chrono_tz::UTC,
         }
     }
 }
@@ -307,6 +325,21 @@ mod tests {
     }
 
     #[test]
+    fn naive_rule_dates_follow_server_zone() {
+        let ctx = RedirectContext {
+            timezone: chrono_tz::Asia::Shanghai,
+            now: parse_iso_datetime("2026-12-31T17:00:00Z").unwrap(),
+            ..Default::default()
+        };
+        assert!(cond(RedirectConditionType::AfterDate, None, Some("2027-01-01")).matches(&ctx));
+        assert!(!cond(RedirectConditionType::BeforeDate, None, Some("2027-01-01")).matches(&ctx));
+        assert!(
+            cond(RedirectConditionType::BeforeDate, None, Some("2027-01-01T00:00:00Z"))
+                .matches(&ctx)
+        );
+    }
+
+    #[test]
     fn evaluates_all_11_condition_types() {
         let now = Utc::now();
         let loc = VisitLocationDto::new(
@@ -332,6 +365,7 @@ mod tests {
             remote_ip: Some("192.168.1.35"),
             geolocation: Some(&loc),
             now,
+            timezone: chrono_tz::UTC,
         };
 
         assert!(cond(RedirectConditionType::Device, None, Some("android")).matches(&ctx));

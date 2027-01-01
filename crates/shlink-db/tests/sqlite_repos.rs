@@ -1318,3 +1318,32 @@ async fn loose_mode_preflight_checks_existing_case_collisions() {
     .unwrap();
     assert!(repo.check_loose_codes().await.is_err());
 }
+
+#[tokio::test]
+async fn zero_visit_limit_writes_nothing() {
+    let pool = setup_sqlite_db(None).await;
+    let capped = pool
+        .short_urls()
+        .create(
+            &make_creation("https://zero.example", Some("pause"), None, &[], ShortUrlMode::Strict),
+            None,
+        )
+        .await
+        .unwrap();
+    let zero = pool
+        .visits()
+        .record_visit_if_within_max(
+            capped.id,
+            Some(0),
+            &RecordVisitInput {
+                short_url_id: Some(capped.id),
+                visit_type: VisitType::ValidShortUrl,
+                visitor: Visitor::empty(),
+                date: Utc::now(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(zero, None);
+    assert_eq!(pool.visits().get_stats(None).await.unwrap().non_orphan_visits.total, 0);
+}

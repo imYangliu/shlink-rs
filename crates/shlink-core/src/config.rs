@@ -228,7 +228,7 @@ pub struct ServerConfig {
     pub base_path: String,
     pub embedded_web_ui_enabled: bool,
     pub web_ui_dir: Option<String>,
-    pub timezone: String,
+    pub timezone: chrono_tz::Tz,
     pub logs_format: LogsFormat,
     pub trusted_proxies: Vec<String>,
 }
@@ -250,7 +250,7 @@ impl Default for UrlShortenerConfig {
     fn default() -> Self {
         Self {
             default_domain: String::new(),
-            is_https_enabled: false,
+            is_https_enabled: true,
             default_short_codes_length: 5,
             mode: ShortUrlMode::Strict,
             auto_resolve_titles: true,
@@ -339,7 +339,7 @@ pub struct DeleteShortUrlsConfig {
 
 impl Default for DeleteShortUrlsConfig {
     fn default() -> Self {
-        Self { visits_threshold: 15, check_visits_threshold: true }
+        Self { visits_threshold: 15, check_visits_threshold: false }
     }
 }
 
@@ -374,7 +374,25 @@ impl Default for CorsConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GeolocationStrategy {
+    Cloudflare,
+    GeoLite2,
+}
+
+impl GeolocationStrategy {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Cloudflare => "cloudflare",
+            Self::GeoLite2 => "geolite2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeoLiteConfig {
+    pub strategies: Vec<GeolocationStrategy>,
     pub license_key: Option<String>,
     pub skip_initial_download: bool,
     pub db_path: String,
@@ -383,6 +401,7 @@ pub struct GeoLiteConfig {
 impl Default for GeoLiteConfig {
     fn default() -> Self {
         Self {
+            strategies: vec![GeolocationStrategy::GeoLite2],
             license_key: None,
             skip_initial_download: false,
             db_path: "data/GeoLite2-City.mmdb".to_string(),
@@ -540,7 +559,7 @@ impl AppConfig {
         let port = resolve_parse(&lookup, "PORT", 8080_u16)?;
         let default_domain =
             resolve_raw(&lookup, "DEFAULT_DOMAIN").unwrap_or_else(|| format!("localhost:{port}"));
-        let is_https_enabled = resolve_bool(&lookup, "IS_HTTPS_ENABLED", false);
+        let is_https_enabled = resolve_bool(&lookup, "IS_HTTPS_ENABLED", true);
         let base_path =
             resolve_raw(&lookup, "BASE_PATH").map(|p| normalize_base_path(&p)).unwrap_or_default();
         let web_ui_dir = resolve_str(&lookup, "WEB_UI_DIR");
@@ -549,7 +568,11 @@ impl AppConfig {
             &["WEB_UI_ENABLED", "EMBEDDED_WEB_UI_ENABLED"],
             web_ui_dir.is_some(),
         );
-        let timezone = resolve_str(&lookup, "TIMEZONE").unwrap_or_else(|| "UTC".to_string());
+        let zone = resolve_str(&lookup, "TIMEZONE").unwrap_or_else(|| "UTC".to_string());
+        let timezone = zone
+            .trim()
+            .parse()
+            .map_err(|_| CoreError::InvalidConfig(format!("invalid TIMEZONE '{zone}'")))?;
         let logs_format = resolve_str(&lookup, "LOGS_FORMAT")
             .map(|s| LogsFormat::from_str_lossy(&s))
             .unwrap_or_default();
@@ -692,7 +715,23 @@ impl AppConfig {
             max_age: resolve_parse(&lookup, "CORS_MAX_AGE", 3600_u64)?,
         };
 
+        let names = resolve_csv(&lookup, "GEOLOCATION_STRATEGIES");
+        let strategies = if names.is_empty() {
+            GeoLiteConfig::default().strategies
+        } else {
+            names
+                .iter()
+                .map(|s| match s.as_str() {
+                    "geolite2" => Ok(GeolocationStrategy::GeoLite2),
+                    "cloudflare" => Ok(GeolocationStrategy::Cloudflare),
+                    _ => Err(CoreError::InvalidConfig(format!(
+                        "unknown GEOLOCATION_STRATEGIES entry '{s}'"
+                    ))),
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let geolite = GeoLiteConfig {
+            strategies,
             license_key: resolve_str(&lookup, "GEOLITE_LICENSE_KEY"),
             skip_initial_download: resolve_bool(&lookup, "SKIP_INITIAL_GEOLITE_DOWNLOAD", false),
             db_path: resolve_str(&lookup, "GEOLITE_DB_PATH")
@@ -1020,6 +1059,47 @@ mod tests {
         let map: HashMap<String, String> =
             entries.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         move |key: &str| map.get(key).cloned()
+    }
+
+    #[test]
+    fn contract_defaults_and_explicit_overrides() {
+        let cfg = AppConfig::from_env_with(|_| None).unwrap();
+        assert!(
+            cfg.is_https_enabled
+                && cfg.server.is_https_enabled
+                && cfg.url_shortener.is_https_enabled
+                && UrlShortenerConfig::default().is_https_enabled
+        );
+        assert_eq!(cfg.server.timezone, chrono_tz::UTC);
+        assert_eq!(cfg.geolite.strategies, [GeolocationStrategy::GeoLite2]);
+        assert!(!cfg.delete_short_urls.check_visits_threshold);
+        for disabled in ["", "false", "null", "none", "disabled"] {
+            let cfg = AppConfig::from_env_with(map_lookup(vec![(
+                "DELETE_SHORT_URL_THRESHOLD",
+                disabled,
+            )]))
+            .unwrap();
+            assert_eq!(cfg.delete_short_urls, DeleteShortUrlsConfig::default());
+        }
+        let cfg = AppConfig::from_env_with(map_lookup(vec![
+            ("DELETE_SHORT_URL_THRESHOLD", "15"),
+            ("GEOLOCATION_STRATEGIES", "cloudflare, geolite2"),
+            ("TIMEZONE", "Asia/Shanghai"),
+        ]))
+        .unwrap();
+        assert!(cfg.delete_short_urls.check_visits_threshold);
+        assert_eq!(cfg.delete_short_urls.visits_threshold, 15);
+        assert_eq!(
+            cfg.geolite.strategies,
+            [GeolocationStrategy::Cloudflare, GeolocationStrategy::GeoLite2]
+        );
+        assert_eq!(cfg.server.timezone, chrono_tz::Asia::Shanghai);
+        for key in ["TIMEZONE", "GEOLOCATION_STRATEGIES", "DELETE_SHORT_URL_THRESHOLD"] {
+            assert!(matches!(
+                AppConfig::from_env_with(map_lookup(vec![(key, "invalid")])),
+                Err(CoreError::InvalidConfig(_))
+            ));
+        }
     }
 
     #[test]

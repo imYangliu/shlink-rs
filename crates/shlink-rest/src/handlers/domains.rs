@@ -173,7 +173,7 @@ pub async fn domain_visits_handler(
     Path(domain): Path<String>,
     ShlinkQuery(query): ShlinkQuery,
 ) -> Result<Json<VisitsListResponse<VisitDto>>, RestError> {
-    let params = parse_list_visits_params(&query, &state.config.default_domain)?;
+    let params = parse_list_visits_params(&query, &state.config)?;
     let norm_dom = normalize_domain_authority(&domain);
     let default_auth = normalize_domain_authority(&state.config.default_domain);
     let target_domain = if !default_auth.is_empty() && norm_dom.eq_ignore_ascii_case(&default_auth)

@@ -32,6 +32,24 @@ impl TitleResolver {
         })
     }
 
+    /// Refresh only machine-generated or absent titles on a changed destination.
+    pub async fn refresh_edition(
+        &self,
+        edit: &mut shlink_core::ShortUrlEdition,
+        old_url: &str,
+        manual_title: bool,
+    ) {
+        if !manual_title
+            && !edit.title.is_provided()
+            && let Some(url) = edit.long_url.as_deref()
+            && url != old_url
+            && let Some(title) = self.resolve_title(url).await
+        {
+            edit.title = shlink_core::TriState::Value(title);
+            edit.title_was_auto_resolved = true;
+        }
+    }
+
     async fn fetch(&self, raw: &str) -> IntegrationResult<reqwest::Response> {
         let denied = || IntegrationError::Http("Title destination unavailable".into());
         let mut url = reqwest::Url::parse(raw).map_err(|_| denied())?;
@@ -241,6 +259,19 @@ mod tests {
 
         let title = resolver.resolve_title(&format!("http://{addr}/start")).await.unwrap();
         assert_eq!(title, "Rust & Shlink — Fast!");
+
+        let mut edit = shlink_core::ShortUrlEdition {
+            long_url: Some(format!("http://{addr}/start")),
+            ..Default::default()
+        };
+        resolver.refresh_edition(&mut edit, "https://old.example", true).await;
+        assert!(!edit.title.is_provided());
+        resolver.refresh_edition(&mut edit, "https://old.example", false).await;
+        assert_eq!(edit.title, shlink_core::TriState::Value(title));
+        assert!(edit.title_was_auto_resolved);
+        edit.title = shlink_core::TriState::Null;
+        resolver.refresh_edition(&mut edit, "https://old.example", false).await;
+        assert_eq!(edit.title, shlink_core::TriState::Null);
 
         let long_title = resolver.resolve_title(&format!("http://{addr}/long")).await.unwrap();
         assert_eq!(long_title.chars().count(), 512);

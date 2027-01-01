@@ -45,7 +45,9 @@ fn ensure_test_web_ui_dir() -> PathBuf {
 }
 
 fn test_config() -> AppConfig {
-    let mut cfg = AppConfig::from_env_with(|_| None).expect("default config");
+    let mut cfg =
+        AppConfig::from_env_with(|key| (key == "IS_HTTPS_ENABLED").then(|| "false".to_owned()))
+            .expect("default config");
     cfg.db = DbConfig {
         driver: DbDriver::Sqlite,
         host: String::new(),
@@ -1004,6 +1006,13 @@ async fn base_path_cors_and_admin_embedded_ui() {
     db.domains().get_or_create("app.example.com").await.unwrap();
 
     let app = build_router(AppState::new(Arc::new(cfg), db));
+
+    let options = app
+        .clone()
+        .oneshot(req_json(Method::OPTIONS, "/shlink/rest/v3/short-urls", None, None))
+        .await
+        .unwrap();
+    assert_eq!(options.status(), StatusCode::NO_CONTENT);
 
     // CORS preflight on registered domain -> 204
     let resp = app
@@ -2013,4 +2022,226 @@ async fn failing_policy_queries_and_capped_writes_do_not_redirect() {
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(!r.headers().contains_key(header::LOCATION));
     }
+}
+
+#[tokio::test]
+async fn public_methods_follow_redirect_status_and_special_routes_stay_read_only() {
+    for status in [
+        RedirectStatus::Status301,
+        RedirectStatus::Status302,
+        RedirectStatus::Status307,
+        RedirectStatus::Status308,
+    ] {
+        let mut cfg = test_config();
+        cfg.redirect.status_code = status;
+        cfg.not_found_redirects.base_url_redirect = Some("https://home.test/".into());
+        cfg.not_found_redirects.invalid_short_url_redirect = Some("https://missing.test/".into());
+        let db = setup_db().await;
+        seed_admin_key(&db, "admin-key", "admin").await;
+        let app = build_router(AppState::new(Arc::new(cfg), db.clone()));
+        let created = app
+            .clone()
+            .oneshot(req_json(
+                Method::POST,
+                "/rest/v3/short-urls",
+                Some("admin-key"),
+                Some(json!({"customSlug":"go","longUrl":"https://example.org/"})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+        let any = status.as_u16() >= 307;
+        for path in ["/", "/go", "/missing", "/robots.txt", "/go/track", "/go/qr-code"] {
+            for method in
+                [Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS]
+            {
+                let resp =
+                    app.clone().oneshot(req_json(method.clone(), path, None, None)).await.unwrap();
+                let expected = if any && matches!(path, "/" | "/go" | "/missing") {
+                    status.as_u16()
+                } else {
+                    405
+                };
+                assert_eq!(resp.status().as_u16(), expected, "{path} {method} {status:?}");
+            }
+        }
+        let head = app.oneshot(req_json(Method::HEAD, "/go", None, None)).await.unwrap();
+        assert_eq!(head.status().as_u16(), status.as_u16());
+        assert_eq!(
+            db.visits().get_stats(None).await.unwrap().non_orphan_visits.total,
+            if any { 5 } else { 0 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn zero_limits_and_local_dates_across_api_versions() {
+    let mut cfg = test_config();
+    cfg.server.timezone = "Asia/Shanghai".parse().unwrap();
+    let db = setup_db().await;
+    seed_admin_key(&db, "admin-key", "admin").await;
+    let app = build_router(AppState::new(Arc::new(cfg), db.clone()));
+    for version in 1..=3 {
+        let path = format!("/rest/v{version}/short-urls");
+        let code = format!("paused{version}");
+        let req = req_json(
+            Method::POST,
+            &path,
+            Some("admin-key"),
+            Some(
+                json!({"customSlug":code,"longUrl":"https://example.com","validSince":"2020-01-01","maxVisits":0}),
+            ),
+        );
+        let created = body_json(app.clone().oneshot(req).await.unwrap()).await;
+        assert_eq!(created["meta"]["validSince"], "2019-12-31T16:00:00+00:00");
+        assert_eq!(created["meta"]["maxVisits"], 0);
+        for limit in [i32::MAX, 0] {
+            let req = req_json(
+                Method::PATCH,
+                &format!("{path}/{code}"),
+                Some("admin-key"),
+                Some(json!({"maxVisits":limit,"validUntil":"2099-01-01 00:00:00"})),
+            );
+            let updated = body_json(app.clone().oneshot(req).await.unwrap()).await;
+            assert_eq!(updated["meta"]["validUntil"], "2098-12-31T16:00:00+00:00");
+            assert_eq!(updated["meta"]["maxVisits"], limit);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req_json(Method::GET, &format!("/{code}"), None, None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+    assert_eq!(db.visits().get_stats(None).await.unwrap().non_orphan_visits.total, 0);
+    let start = (Utc::now() + Duration::hours(4)).format("%Y-%m-%dT%H:%M:%S");
+    let resp = app
+        .oneshot(req_json(
+            Method::GET,
+            &format!("/rest/v3/short-urls?startDate={start}"),
+            Some("admin-key"),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["shortUrls"]["data"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn cloudflare_requires_trusted_peer_and_enabled_tracking() {
+    use shlink_core::config::GeolocationStrategy::{Cloudflare, GeoLite2};
+    let db = setup_db().await;
+    seed_admin_key(&db, "admin-key", "admin").await;
+    let mut cfg = test_config();
+    cfg.server.trusted_proxies = vec!["127.0.0.1".into()];
+    cfg.geolite.strategies = vec![GeoLite2, Cloudflare];
+    let app = build_router(AppState::new(Arc::new(cfg.clone()), db.clone()));
+    for (uri, data) in [
+        ("/rest/v3/short-urls", json!({"customSlug":"place","longUrl":"https://default.example/"})),
+        (
+            "/rest/v3/short-urls/place/redirect-rules",
+            json!({"redirectRules":[{"longUrl":"https://geo.example/","conditions":[{"type":"geolocation-country-code","matchValue":"US"}]}]}),
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(req_json(Method::POST, uri, Some("admin-key"), Some(data)))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+    for (trusted, disabled, disable_ip) in
+        [(false, false, false), (true, true, false), (true, false, true), (true, false, false)]
+    {
+        cfg.tracking.disable_tracking = disabled;
+        cfg.tracking.disable_ip_tracking = disable_ip;
+        let app = build_router(AppState::new(Arc::new(cfg.clone()), db.clone()));
+        let peer = if trusted { "127.0.0.1:1234" } else { "192.0.2.10:1234" };
+        let req = Request::builder()
+            .uri("/place")
+            .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>(peer.parse().unwrap()))
+            .header("cf-ipcountry", "US")
+            .header("cf-ipcity", "New%20York")
+            .header("cf-region", "NY")
+            .header("cf-timezone", "America/New_York")
+            .header("cf-iplatitude", "40.7")
+            .header("cf-iplongitude", "-74")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            if trusted && !disabled && !disable_ip {
+                "https://geo.example/"
+            } else {
+                "https://default.example/"
+            }
+        );
+    }
+    let resp = app
+        .oneshot(req_json(Method::GET, "/rest/v3/short-urls/place/visits", Some("admin-key"), None))
+        .await
+        .unwrap();
+    let body = body_json(resp).await;
+    let locations = body["visits"]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["visitLocation"].as_object())
+        .collect::<Vec<_>>();
+    assert_eq!(locations.len(), 1);
+    assert_eq!(locations[0]["cityName"], "New York");
+    assert_eq!(locations[0]["regionName"], "NY");
+    assert_eq!(locations[0]["timezone"], "America/New_York");
+    assert_eq!(locations[0]["latitude"], 40.7);
+    assert_eq!(locations[0]["longitude"], -74.0);
+}
+
+#[tokio::test]
+async fn webhook_summary_includes_current_visit() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    let hooks = Router::new().route(
+        "/hook",
+        post(move |axum::Json(data): axum::Json<Value>| async move {
+            if data["event"] == "visit_created" {
+                tx.send(data["data"]["shortUrl"]["visitsSummary"].clone()).await.unwrap();
+            }
+            StatusCode::OK
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, hooks).await.unwrap();
+    });
+    let mut cfg = test_config();
+    cfg.webhooks
+        .endpoints
+        .push(WebhookEndpoint { url: format!("http://{addr}/hook"), secret: None });
+    let db = setup_db().await;
+    seed_admin_key(&db, "admin-key", "admin").await;
+    let app = build_router(AppState::new(Arc::new(cfg), db));
+    let req = req_json(
+        Method::POST,
+        "/rest/v3/short-urls",
+        Some("admin-key"),
+        Some(json!({"longUrl":"https://dest.example","customSlug":"counter"})),
+    );
+    assert!(app.clone().oneshot(req).await.unwrap().status().is_success());
+    for (ua, expected) in [
+        ("Mozilla/5.0", json!({"total":1,"bots":0,"nonBots":1})),
+        ("Googlebot", json!({"total":2,"bots":1,"nonBots":1})),
+    ] {
+        let req = Request::builder()
+            .uri("/counter")
+            .header("user-agent", ua)
+            .body(Body::empty())
+            .unwrap();
+        assert!(app.clone().oneshot(req).await.unwrap().status().is_redirection());
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await.unwrap(),
+            Some(expected)
+        );
+    }
+    server.abort();
 }

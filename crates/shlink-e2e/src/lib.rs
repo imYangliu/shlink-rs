@@ -105,7 +105,9 @@ pub fn ensure_test_web_ui_dir() -> PathBuf {
 /// and Web UI enabled using `ensure_test_web_ui_dir()`.
 #[must_use]
 pub fn test_sqlite_config() -> AppConfig {
-    let mut cfg = AppConfig::from_env_with(|_| None).expect("default AppConfig");
+    let mut cfg =
+        AppConfig::from_env_with(|key| (key == "IS_HTTPS_ENABLED").then(|| "false".to_owned()))
+            .expect("default AppConfig");
     cfg.db = DbConfig {
         driver: DbDriver::Sqlite,
         host: String::new(),

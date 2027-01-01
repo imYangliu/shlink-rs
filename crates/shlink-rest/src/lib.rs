@@ -15,7 +15,7 @@ use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::middleware as axum_mw;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch};
+use axum::routing::{any, get, patch};
 #[cfg(feature = "embedded-ui")]
 use rust_embed::Embed;
 use shlink_core::{AppConfig, CoreError, normalize_base_path};
@@ -168,7 +168,7 @@ pub fn build_router(state: AppState) -> Router {
 
     inner = inner
         .route("/robots.txt", get(handlers::public::robots_handler))
-        .route("/", get(handlers::public::public_root_handler))
+        .route("/", any(handlers::public::public_root_handler))
         .fallback(handlers::public::public_catchall_handler);
 
     let base_path = normalize_base_path(&state.config.server.base_path);

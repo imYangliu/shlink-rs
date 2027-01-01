@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use comfy_table::presets::UTF8_FULL_CONDENSED;
 use comfy_table::{Cell, ContentArrangement, Table};
 use dialoguer::{Confirm, Input, Select};
-use shlink_core::serde_dates::{format_atom, parse_iso_datetime};
+use shlink_core::serde_dates::{Tz, format_atom, parse_in_timezone};
 use shlink_core::{DateRange, OrphanVisitDto, VisitDto, VisitLocationDto, VisitType};
 
 use crate::commands::VisitsFormat;
@@ -19,22 +19,23 @@ pub fn is_terminal_interactive() -> bool {
 pub struct CliIo<'a, W: Write> {
     pub out: &'a mut W,
     pub interactive: bool,
+    pub timezone: Tz,
 }
 
 impl<'a, W: Write> CliIo<'a, W> {
     #[must_use]
     pub fn new(out: &'a mut W, interactive: bool) -> Self {
-        Self { out, interactive }
+        Self { timezone: Tz::UTC, out, interactive }
     }
 
     #[must_use]
     pub fn non_interactive(out: &'a mut W) -> Self {
-        Self { out, interactive: false }
+        Self { timezone: Tz::UTC, out, interactive: false }
     }
 
     #[must_use]
     pub fn terminal(out: &'a mut W) -> Self {
-        Self { out, interactive: is_terminal_interactive() }
+        Self { timezone: Tz::UTC, out, interactive: is_terminal_interactive() }
     }
 
     #[must_use]
@@ -135,25 +136,27 @@ impl<'a, W: Write> CliIo<'a, W> {
 }
 
 pub fn parse_optional_date(
+    zone: Tz,
     raw: Option<&str>,
     field_name: &str,
 ) -> Result<Option<DateTime<Utc>>, CliError> {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    parse_iso_datetime(s).map(Some).ok_or_else(|| {
+    parse_in_timezone(s, zone).map(Some).ok_or_else(|| {
         CliError::InvalidInput(format!("Invalid ISO-8601 date for {field_name}: '{s}'"))
     })
 }
 
 pub fn parse_date_range(
+    zone: Tz,
     start: Option<&str>,
     end: Option<&str>,
     start_name: &str,
     end_name: &str,
 ) -> Result<DateRange, CliError> {
-    let start_date = parse_optional_date(start, start_name)?;
-    let end_date = parse_optional_date(end, end_name)?;
+    let start_date = parse_optional_date(zone, start, start_name)?;
+    let end_date = parse_optional_date(zone, end, end_name)?;
     Ok(DateRange::new(start_date, end_date))
 }
 

@@ -10,7 +10,7 @@ use shlink_core::importer::{
     ImportedVisit,
 };
 use shlink_core::redirect_rule::RedirectConditionType;
-use shlink_core::serde_dates::parse_iso_datetime;
+use shlink_core::serde_dates::{Tz, parse_in_timezone};
 use shlink_core::tag::normalize_tags;
 use shlink_core::visit::{OrphanVisitType, VisitLocationDto};
 use url::Url;
@@ -23,26 +23,35 @@ fn clean_import_input(raw: &str) -> &str {
 
 /// Parse raw text/JSON/CSV import payload for the given `ImportSource`.
 pub fn parse_import(source: &ImportSource, raw: &str) -> IntegrationResult<ImportResult> {
+    parse_import_in_zone(source, raw, Tz::UTC)
+}
+
+/// Apply the configured server timezone to offset-free dates in imported data.
+pub fn parse_import_in_zone(
+    source: &ImportSource,
+    raw: &str,
+    zone: Tz,
+) -> IntegrationResult<ImportResult> {
     let trimmed = clean_import_input(raw);
     if trimmed.is_empty() {
         return Ok(ImportResult::default());
     }
 
     match source {
-        ImportSource::Csv => import_from_csv(trimmed),
-        ImportSource::Shlink => import_from_shlink_json(trimmed),
+        ImportSource::Csv => import_from_csv_in_zone(trimmed, zone),
+        ImportSource::Shlink => import_from_shlink_json_in_zone(trimmed, zone),
         ImportSource::Bitly => {
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                import_from_bitly_json(trimmed)
+                import_from_bitly_json_in_zone(trimmed, zone)
             } else {
-                import_from_bitly_csv(trimmed)
+                import_from_bitly_csv_in_zone(trimmed, zone)
             }
         }
         ImportSource::Yourls => {
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                import_from_yourls_json(trimmed)
+                import_from_yourls_json_in_zone(trimmed, zone)
             } else {
-                import_from_yourls_csv(trimmed)
+                import_from_yourls_csv_in_zone(trimmed, zone)
             }
         }
     }
@@ -121,7 +130,7 @@ impl CsvColumns {
         })
     }
 
-    fn parse_record(&self, record: &csv::StringRecord) -> Option<ImportedShortUrl> {
+    fn parse_record(&self, record: &csv::StringRecord, zone: Tz) -> Option<ImportedShortUrl> {
         let long_url = record.get(self.long_url).unwrap_or("").trim().to_string();
         if long_url.is_empty() {
             return None;
@@ -159,7 +168,7 @@ impl CsvColumns {
         let created_at = self
             .created
             .and_then(|i| record.get(i))
-            .and_then(parse_flexible_datetime)
+            .and_then(|v| parse_flexible_datetime(v, zone))
             .unwrap_or_else(Utc::now);
 
         Some(ImportedShortUrl {
@@ -174,11 +183,11 @@ impl CsvColumns {
                 valid_since: self
                     .valid_since
                     .and_then(|i| record.get(i))
-                    .and_then(parse_flexible_datetime),
+                    .and_then(|v| parse_flexible_datetime(v, zone)),
                 valid_until: self
                     .valid_until
                     .and_then(|i| record.get(i))
-                    .and_then(parse_flexible_datetime),
+                    .and_then(|v| parse_flexible_datetime(v, zone)),
                 max_visits: self
                     .max_visits
                     .and_then(|i| record.get(i))
@@ -195,6 +204,10 @@ impl CsvColumns {
 /// Parse a generic CSV export (`longUrl`, `shortCode`, `tags`, `domain`, `title`, `createdAt`, etc.)
 /// using flexible case- and separator-insensitive header matching.
 pub fn import_from_csv(data: &str) -> IntegrationResult<ImportResult> {
+    import_from_csv_in_zone(data, Tz::UTC)
+}
+
+fn import_from_csv_in_zone(data: &str, zone: Tz) -> IntegrationResult<ImportResult> {
     let cleaned = clean_import_input(data);
     if cleaned.is_empty() {
         return Ok(ImportResult::default());
@@ -216,7 +229,7 @@ pub fn import_from_csv(data: &str) -> IntegrationResult<ImportResult> {
         let record = record_res.map_err(|e| {
             IntegrationError::Importer(format!("invalid CSV record at row {}: {e}", row_num + 2))
         })?;
-        if let Some(url) = cols.parse_record(&record) {
+        if let Some(url) = cols.parse_record(&record, zone) {
             urls.push(url);
         }
     }
@@ -226,6 +239,10 @@ pub fn import_from_csv(data: &str) -> IntegrationResult<ImportResult> {
 
 /// Parse an official Shlink JSON export (short URLs, tags, redirect rules, visits, orphan visits, and domain redirects).
 pub fn import_from_shlink_json(data: &str) -> IntegrationResult<ImportResult> {
+    import_from_shlink_json_in_zone(data, Tz::UTC)
+}
+
+fn import_from_shlink_json_in_zone(data: &str, zone: Tz) -> IntegrationResult<ImportResult> {
     let cleaned = clean_import_input(data);
     if cleaned.is_empty() {
         return Ok(ImportResult::default());
@@ -268,20 +285,20 @@ pub fn import_from_shlink_json(data: &str) -> IntegrationResult<ImportResult> {
 
     let mut shlink_urls = Vec::with_capacity(raw_urls.len());
     for item in raw_urls {
-        if let Some(url) = parse_shlink_url_item(item)? {
+        if let Some(url) = parse_shlink_url_item(item, zone)? {
             shlink_urls.push(url);
         }
     }
     let orphan_visits = raw_orphans
         .into_iter()
-        .map(parse_shlink_orphan_item)
+        .map(|v| parse_shlink_orphan_item(v, zone))
         .collect::<IntegrationResult<Vec<_>>>()?;
     let domains = raw_domains.iter().filter_map(parse_shlink_domain_item).collect::<Vec<_>>();
 
     Ok(ImportResult { shlink_urls, orphan_visits, domains })
 }
 
-fn parse_shlink_url_item(item: Value) -> IntegrationResult<Option<ImportedShortUrl>> {
+fn parse_shlink_url_item(item: Value, zone: Tz) -> IntegrationResult<Option<ImportedShortUrl>> {
     let parsed: ShlinkJsonUrl = serde_json::from_value(item)
         .map_err(|e| IntegrationError::Importer(format!("invalid Shlink short URL item: {e}")))?;
 
@@ -294,7 +311,7 @@ fn parse_shlink_url_item(item: Value) -> IntegrationResult<Option<ImportedShortU
         .date_created
         .as_deref()
         .or(parsed.created_at.as_deref())
-        .and_then(parse_flexible_datetime)
+        .and_then(|v| parse_flexible_datetime(v, zone))
         .unwrap_or_else(Utc::now);
 
     let meta_obj = parsed.meta.unwrap_or_default();
@@ -302,15 +319,19 @@ fn parse_shlink_url_item(item: Value) -> IntegrationResult<Option<ImportedShortU
         .valid_since
         .as_deref()
         .or(parsed.valid_since.as_deref())
-        .and_then(parse_flexible_datetime);
+        .and_then(|v| parse_flexible_datetime(v, zone));
     let valid_until = meta_obj
         .valid_until
         .as_deref()
         .or(parsed.valid_until.as_deref())
-        .and_then(parse_flexible_datetime);
+        .and_then(|v| parse_flexible_datetime(v, zone));
     let max_visits = meta_obj.max_visits.or(parsed.max_visits);
 
-    if parsed.visits.iter().any(|v| v.date.as_deref().and_then(parse_flexible_datetime).is_none()) {
+    if parsed
+        .visits
+        .iter()
+        .any(|v| v.date.as_deref().and_then(|v| parse_flexible_datetime(v, zone)).is_none())
+    {
         return Err(IntegrationError::Importer("Imported visits require a valid date".into()));
     }
     let visits = parsed
@@ -319,7 +340,11 @@ fn parse_shlink_url_item(item: Value) -> IntegrationResult<Option<ImportedShortU
         .map(|v| ImportedVisit {
             referer: v.referer.unwrap_or_default(),
             user_agent: v.user_agent.unwrap_or_default(),
-            date: v.date.as_deref().and_then(parse_flexible_datetime).unwrap_or_else(Utc::now),
+            date: v
+                .date
+                .as_deref()
+                .and_then(|v| parse_flexible_datetime(v, zone))
+                .unwrap_or_else(Utc::now),
             location: v.visit_location.or(v.location).map(Into::into),
             potential_bot: v.potential_bot,
             visited_url: v.visited_url,
@@ -376,7 +401,7 @@ fn parse_shlink_url_item(item: Value) -> IntegrationResult<Option<ImportedShortU
     }))
 }
 
-fn parse_shlink_orphan_item(item: Value) -> IntegrationResult<ImportedOrphanVisit> {
+fn parse_shlink_orphan_item(item: Value, zone: Tz) -> IntegrationResult<ImportedOrphanVisit> {
     let parsed: ShlinkJsonOrphanVisit = serde_json::from_value(item).map_err(|e| {
         IntegrationError::Importer(format!("invalid Shlink orphan visit item: {e}"))
     })?;
@@ -389,9 +414,9 @@ fn parse_shlink_orphan_item(item: Value) -> IntegrationResult<ImportedOrphanVisi
     Ok(ImportedOrphanVisit {
         referer: parsed.referer.unwrap_or_default(),
         user_agent: parsed.user_agent.unwrap_or_default(),
-        date: parsed.date.as_deref().and_then(parse_flexible_datetime).ok_or_else(|| {
-            IntegrationError::Importer("Imported orphan visits require a valid date".into())
-        })?,
+        date: parsed.date.as_deref().and_then(|v| parse_flexible_datetime(v, zone)).ok_or_else(
+            || IntegrationError::Importer("Imported orphan visits require a valid date".into()),
+        )?,
         location: parsed.visit_location.or(parsed.location).map(Into::into),
         visited_url: parsed.visited_url,
         orphan_type,
@@ -435,6 +460,10 @@ fn parse_shlink_domain_item(item: &Value) -> Option<ImportedDomainRedirects> {
 
 /// Parse a Bitly JSON export (`{ "links": [...] }` or `[...]`).
 pub fn import_from_bitly_json(data: &str) -> IntegrationResult<ImportResult> {
+    import_from_bitly_json_in_zone(data, Tz::UTC)
+}
+
+fn import_from_bitly_json_in_zone(data: &str, zone: Tz) -> IntegrationResult<ImportResult> {
     let cleaned = clean_import_input(data);
     if cleaned.is_empty() {
         return Ok(ImportResult::default());
@@ -468,8 +497,11 @@ pub fn import_from_bitly_json(data: &str) -> IntegrationResult<ImportResult> {
         let raw_id = parsed.id.as_deref().or(parsed.link.as_deref()).unwrap_or("");
         let (domain, short_code) = split_short_url_or_id(raw_id, &["bit.ly", "bitly.com", "j.mp"]);
 
-        let created_at =
-            parsed.created_at.as_deref().and_then(parse_flexible_datetime).unwrap_or_else(Utc::now);
+        let created_at = parsed
+            .created_at
+            .as_deref()
+            .and_then(|v| parse_flexible_datetime(v, zone))
+            .unwrap_or_else(Utc::now);
 
         urls.push(ImportedShortUrl {
             source: ImportSource::Bitly,
@@ -492,6 +524,10 @@ pub fn import_from_bitly_json(data: &str) -> IntegrationResult<ImportResult> {
 
 /// Parse a Bitly CSV export (`link`/`bitlink`, `long_url`/`url`, `title`, `created_at`/`created`, `tags`).
 pub fn import_from_bitly_csv(data: &str) -> IntegrationResult<ImportResult> {
+    import_from_bitly_csv_in_zone(data, Tz::UTC)
+}
+
+fn import_from_bitly_csv_in_zone(data: &str, zone: Tz) -> IntegrationResult<ImportResult> {
     let cleaned = clean_import_input(data);
     if cleaned.is_empty() {
         return Ok(ImportResult::default());
@@ -541,7 +577,7 @@ pub fn import_from_bitly_csv(data: &str) -> IntegrationResult<ImportResult> {
             .map(str::to_string);
         let created_at = created_idx
             .and_then(|i| record.get(i))
-            .and_then(parse_flexible_datetime)
+            .and_then(|v| parse_flexible_datetime(v, zone))
             .unwrap_or_else(Utc::now);
         let tags = tags_idx.and_then(|i| record.get(i)).map(split_tags_field).unwrap_or_default();
 
@@ -567,6 +603,10 @@ pub fn import_from_bitly_csv(data: &str) -> IntegrationResult<ImportResult> {
 /// Parse a Yourls JSON export (supports array of link objects, `{ "links": [...] }`, or
 /// `{ "links": { "<keyword>": { ... } } }` / top-level keyword map).
 pub fn import_from_yourls_json(data: &str) -> IntegrationResult<ImportResult> {
+    import_from_yourls_json_in_zone(data, Tz::UTC)
+}
+
+fn import_from_yourls_json_in_zone(data: &str, zone: Tz) -> IntegrationResult<ImportResult> {
     let cleaned = clean_import_input(data);
     if cleaned.is_empty() {
         return Ok(ImportResult::default());
@@ -617,7 +657,7 @@ pub fn import_from_yourls_json(data: &str) -> IntegrationResult<ImportResult> {
             .timestamp
             .as_deref()
             .or(parsed.created_at.as_deref())
-            .and_then(parse_flexible_datetime)
+            .and_then(|v| parse_flexible_datetime(v, zone))
             .unwrap_or_else(Utc::now);
 
         urls.push(ImportedShortUrl {
@@ -641,6 +681,10 @@ pub fn import_from_yourls_json(data: &str) -> IntegrationResult<ImportResult> {
 
 /// Parse a Yourls CSV export (`keyword`, `url`, `title`, `timestamp`, ...).
 pub fn import_from_yourls_csv(data: &str) -> IntegrationResult<ImportResult> {
+    import_from_yourls_csv_in_zone(data, Tz::UTC)
+}
+
+fn import_from_yourls_csv_in_zone(data: &str, zone: Tz) -> IntegrationResult<ImportResult> {
     let cleaned = clean_import_input(data);
     if cleaned.is_empty() {
         return Ok(ImportResult::default());
@@ -685,7 +729,7 @@ pub fn import_from_yourls_csv(data: &str) -> IntegrationResult<ImportResult> {
             .map(str::to_string);
         let created_at = ts_idx
             .and_then(|i| record.get(i))
-            .and_then(parse_flexible_datetime)
+            .and_then(|v| parse_flexible_datetime(v, zone))
             .unwrap_or_else(Utc::now);
 
         urls.push(ImportedShortUrl {
@@ -777,13 +821,13 @@ fn split_short_url_or_id(raw: &str, default_domains: &[&str]) -> (Option<String>
     (None, trimmed.to_string())
 }
 
-fn parse_flexible_datetime(raw: &str) -> Option<DateTime<Utc>> {
+fn parse_flexible_datetime(raw: &str, zone: Tz) -> Option<DateTime<Utc>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    if let Some(dt) = parse_iso_datetime(trimmed) {
+    if let Some(dt) = parse_in_timezone(trimmed, zone) {
         return Some(dt);
     }
 
@@ -795,7 +839,7 @@ fn parse_flexible_datetime(raw: &str) -> Option<DateTime<Utc>> {
     }
 
     if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, "%Y/%m/%d %H:%M:%S") {
-        return Some(ndt.and_utc());
+        return zone.from_local_datetime(&ndt).single().map(|dt| dt.to_utc());
     }
 
     if let Ok(epoch) = trimmed.parse::<i64>() {
@@ -876,12 +920,19 @@ pub struct LiveShlinkShortUrl {
 /// Streaming REST API client for migrating directly from a live Shlink v3/v4/v5 server.
 #[derive(Debug, Clone)]
 pub struct ShlinkRestImportClient {
+    zone: Tz,
     base_url: String,
     api_key: String,
     client: reqwest::Client,
 }
 
 impl ShlinkRestImportClient {
+    #[must_use]
+    pub const fn with_timezone(mut self, zone: Tz) -> Self {
+        self.zone = zone;
+        self
+    }
+
     /// Create a new client targeting a Shlink base URL (e.g. `https://s.example.com`).
     pub fn new(base_url: &str, api_key: &str) -> IntegrationResult<Self> {
         let mut trimmed = base_url.trim().trim_end_matches('/').to_string();
@@ -900,7 +951,7 @@ impl ShlinkRestImportClient {
             .build()
             .map_err(|e| IntegrationError::Http(format!("failed to build HTTP client: {e}")))?;
 
-        Ok(Self { base_url: trimmed, api_key: api_key.trim().to_string(), client })
+        Ok(Self { zone: Tz::UTC, base_url: trimmed, api_key: api_key.trim().to_string(), client })
     }
 
     fn build_url(
@@ -1036,7 +1087,7 @@ impl ShlinkRestImportClient {
                 .and_then(|s| s.get("total"))
                 .and_then(Value::as_u64)
                 .or_else(|| entry.get("visitsCount").and_then(Value::as_u64));
-            if let Some(short_url) = parse_shlink_url_item(entry.clone())? {
+            if let Some(short_url) = parse_shlink_url_item(entry.clone(), self.zone)? {
                 items.push(LiveShlinkShortUrl { short_url, has_redirect_rules, expected_visits });
             }
         }
@@ -1050,6 +1101,15 @@ impl ShlinkRestImportClient {
         short_code: &str,
         domain: Option<&str>,
     ) -> IntegrationResult<Vec<ImportedRedirectRule>> {
+        Ok(self.fetch_available_rules(short_code, domain).await?.unwrap_or_default())
+    }
+
+    /// Older servers may have no rules endpoint. An unavailable snapshot must not clear local rules.
+    pub async fn fetch_available_rules(
+        &self,
+        short_code: &str,
+        domain: Option<&str>,
+    ) -> IntegrationResult<Option<Vec<ImportedRedirectRule>>> {
         let segs = Self::short_url_segments(short_code, "redirect-rules");
         let query = domain
             .map(str::trim)
@@ -1062,7 +1122,7 @@ impl ShlinkRestImportClient {
         if status == reqwest::StatusCode::NOT_FOUND
             || status == reqwest::StatusCode::NOT_IMPLEMENTED
         {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let body = resp.text().await.map_err(|e| {
             IntegrationError::Importer(format!("failed reading rules response: {e}"))
@@ -1075,7 +1135,7 @@ impl ShlinkRestImportClient {
         let val: Value = serde_json::from_str(&body)
             .map_err(|e| IntegrationError::Importer(format!("invalid rules JSON: {e}")))?;
         let Some(raw_rules) = val.get("redirectRules").and_then(Value::as_array) else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let mut parsed_rules = Vec::with_capacity(raw_rules.len());
         for raw in raw_rules {
@@ -1100,7 +1160,7 @@ impl ShlinkRestImportClient {
                 parsed_rules.push(ImportedRedirectRule { long_url: rule.long_url, conditions });
             }
         }
-        Ok(parsed_rules)
+        Ok(Some(parsed_rules))
     }
 
     /// Fetch a page of visits for a short URL from `GET /rest/v3/short-urls/{code}/visits`.
@@ -1136,9 +1196,9 @@ impl ShlinkRestImportClient {
             let v: ShlinkJsonVisit = serde_json::from_value(entry.clone())
                 .map_err(|e| IntegrationError::Importer(format!("invalid visit item: {e}")))?;
             let visited_at =
-                v.date.as_deref().and_then(parse_flexible_datetime).ok_or_else(|| {
-                    IntegrationError::Importer("Imported visits require a valid date".into())
-                })?;
+                v.date.as_deref().and_then(|v| parse_flexible_datetime(v, self.zone)).ok_or_else(
+                    || IntegrationError::Importer("Imported visits require a valid date".into()),
+                )?;
             visits.push(ImportedVisit {
                 referer: v.referer.unwrap_or_default(),
                 user_agent: v.user_agent.unwrap_or_default(),
@@ -1177,7 +1237,7 @@ impl ShlinkRestImportClient {
         })?;
         let mut visits = Vec::with_capacity(data.len());
         for entry in data {
-            visits.push(parse_shlink_orphan_item(entry.clone())?);
+            visits.push(parse_shlink_orphan_item(entry.clone(), self.zone)?);
         }
         Ok((visits, pages_count))
     }
@@ -1265,6 +1325,14 @@ struct YourlsJsonLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_offset_free_dates_in_configured_zone() {
+        let parsed=parse_import_in_zone(&ImportSource::Shlink,r#"[{"shortCode":"x","longUrl":"https://example.org","dateCreated":"2027-01-01","validSince":"2027-01-01T00:00:00Z"}]"#,"Asia/Shanghai".parse().unwrap()).unwrap();
+        let link = &parsed.shlink_urls[0];
+        assert_eq!(link.created_at.to_rfc3339(), "2026-12-31T16:00:00+00:00");
+        assert_eq!(link.meta.valid_since.unwrap().to_rfc3339(), "2027-01-01T00:00:00+00:00");
+    }
 
     #[test]
     fn imports_flexible_csv() {

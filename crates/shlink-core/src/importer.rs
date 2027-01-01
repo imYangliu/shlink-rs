@@ -133,3 +133,24 @@ pub struct ImportParams {
     pub import_visits: bool,
     pub import_orphan_visits: bool,
 }
+
+impl ImportedShortUrl {
+    #[must_use]
+    pub fn rules_for_update(&self) -> Vec<crate::SetShortUrlRedirectRule> {
+        self.redirect_rules
+            .iter()
+            .map(|r| crate::SetShortUrlRedirectRule {
+                long_url: r.long_url.clone(),
+                conditions: r
+                    .conditions
+                    .iter()
+                    .map(|c| crate::RedirectCondition {
+                        condition_type: c.condition_type,
+                        match_key: c.match_key.clone(),
+                        match_value: c.match_value.clone(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}

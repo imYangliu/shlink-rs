@@ -636,6 +636,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono-tz"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
+dependencies = [
+ "chrono",
+ "phf",
+ "serde",
+]
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2404,6 +2415,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "phf"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
+dependencies = [
+ "phf_shared",
+]
+
+[[package]]
+name = "phf_shared"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
+dependencies = [
+ "siphasher",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3363,7 +3392,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shlink-cli"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3384,9 +3413,10 @@ dependencies = [
 
 [[package]]
 name = "shlink-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "hex",
  "ipnet",
  "nanoid",
@@ -3402,7 +3432,7 @@ dependencies = [
 
 [[package]]
 name = "shlink-db"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bb8",
@@ -3421,7 +3451,7 @@ dependencies = [
 
 [[package]]
 name = "shlink-e2e"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3452,7 +3482,7 @@ dependencies = [
 
 [[package]]
 name = "shlink-integrations"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -3484,7 +3514,7 @@ dependencies = [
 
 [[package]]
 name = "shlink-rest"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3509,7 +3539,7 @@ dependencies = [
 
 [[package]]
 name = "shlink-server"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3522,6 +3552,7 @@ dependencies = [
  "shlink-cli",
  "shlink-core",
  "shlink-db",
+ "shlink-e2e",
  "shlink-integrations",
  "shlink-rest",
  "tar",
@@ -3574,6 +3605,12 @@ dependencies = [
  "thiserror 2.0.27",
  "time",
 ]
+
+[[package]]
+name = "siphasher"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
 
 [[package]]
 name = "sirocco"

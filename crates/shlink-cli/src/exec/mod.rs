@@ -80,6 +80,7 @@ pub async fn execute_with_pool_io<W: Write>(
     pool: &DatabasePool,
     io: &mut CliIo<'_, W>,
 ) -> Result<(), CliError> {
+    io.timezone = config.server.timezone;
     match cmd {
         Commands::Serve => Ok(()),
         Commands::DbPing => db::run_db_ping(pool, config, io).await,

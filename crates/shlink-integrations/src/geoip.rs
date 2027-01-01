@@ -19,9 +19,9 @@ pub const GEOLITE_ERROR_COOLDOWN_DAYS: i64 = 2;
 pub const GEOLITE_REFRESH_DAYS: i64 = 30;
 
 /// Thread-safe `MaxMind` `.mmdb` `GeoIP` reader.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GeoIpReader {
-    reader: maxminddb::Reader<Vec<u8>>,
+    reader: std::sync::Arc<maxminddb::Reader<Vec<u8>>>,
 }
 
 impl GeoIpReader {
@@ -33,14 +33,14 @@ impl GeoIpReader {
                 path.as_ref().display()
             ))
         })?;
-        Ok(Self { reader })
+        Ok(Self { reader: reader.into() })
     }
 
     /// Load a `MaxMind` `.mmdb` database from raw bytes.
     pub fn from_bytes(bytes: Vec<u8>) -> IntegrationResult<Self> {
         let reader = maxminddb::Reader::from_source(bytes)
             .map_err(|e| IntegrationError::GeoIp(format!("invalid GeoIP database bytes: {e}")))?;
-        Ok(Self { reader })
+        Ok(Self { reader: reader.into() })
     }
 
     /// Resolve a parsed `IpAddr` into `VisitLocationDto` (`None` if not found or empty).
@@ -293,7 +293,11 @@ async fn write_file_atomically(dest_path: &Path, data: &[u8]) -> IntegrationResu
     let tmp_path = parent.join(tmp_name);
 
     tokio::fs::write(&tmp_path, data).await?;
-    if let Err(err) = GeoIpReader::from_file(&tmp_path) {
+    let check_path = tmp_path.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || GeoIpReader::from_file(check_path))
+        .await
+        .map_err(|e| IntegrationError::GeoIp(e.to_string()))?
+    {
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return Err(err);
     }

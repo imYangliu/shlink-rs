@@ -16,6 +16,7 @@ fn run_cli(bin: &Path, db_path: &str, args: &[&str], extra_envs: &[(&str, &str)]
         .env("DB_DRIVER", "sqlite")
         .env("DB_NAME", db_path)
         .env("DEFAULT_DOMAIN", "cli.test")
+        .env("IS_HTTPS_ENABLED", "false")
         .env("AUTO_RESOLVE_TITLES", "false")
         .env("SKIP_INITIAL_GEOLITE_DOWNLOAD", "true");
     for (k, v) in extra_envs {
@@ -567,7 +568,7 @@ async fn live_shlink_rest_api_migration_preserves_flags_rules_domains_and_visits
         .expect("record orphan 2");
 
     // Serve live source API
-    let state = AppState::new(src_cfg, src_db);
+    let state = AppState::new(src_cfg, src_db.clone());
     let app = build_router(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind src server");
     let addr = listener.local_addr().expect("local addr");
@@ -612,8 +613,6 @@ async fn live_shlink_rest_api_migration_preserves_flags_rules_domains_and_visits
         "unexpected import output: {import_out}"
     );
 
-    server_handle.abort();
-
     // Verify full fidelity in destination SQLite
     let dst_pool = DatabasePool::connect(&DbConfig {
         driver: DbDriver::Sqlite,
@@ -621,7 +620,7 @@ async fn live_shlink_rest_api_migration_preserves_flags_rules_domains_and_visits
         port: None,
         user: String::new(),
         password: String::new(),
-        name: dst_db_str,
+        name: dst_db_str.clone(),
         unix_socket: None,
         use_encryption: false,
         tls_ca: None,
@@ -667,5 +666,57 @@ async fn live_shlink_rest_api_migration_preserves_flags_rules_domains_and_visits
     assert_eq!(orphans[0].visited_url.as_deref(), Some("https://yli.test/wp-login.php"));
     assert_eq!(orphans[1].visited_url.as_deref(), Some("https://yli.test/.env"));
 
+    src_db.redirect_rules().set_rules(su.id, &[]).await.unwrap();
+    dst_pool
+        .domains()
+        .set_redirects(
+            "yli.test",
+            &NotFoundRedirects {
+                base_url_redirect: Some("https://keep.example/".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    src_db
+        .domains()
+        .set_redirects(
+            "yli.test",
+            &NotFoundRedirects {
+                base_url_redirect: Some("https://overwrite.example/".into()),
+                regular_404_redirect: Some("https://fill.example/".into()),
+                invalid_short_url_redirect: None,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_ok(
+        &run_cli(
+            &bin,
+            &dst_db_str,
+            &[
+                "short-url:import",
+                "shlink",
+                "--url",
+                &src_url,
+                "--api-key",
+                "live-migration-key",
+                "--import-short-codes",
+            ],
+            &[("DEFAULT_DOMAIN", "yli.test")],
+        ),
+        "resync rules and domains",
+    );
+    assert_eq!(
+        dst_pool.redirect_rules().list_rules(dst_su.id).await.unwrap(),
+        Vec::<shlink_core::ShortUrlRedirectRule>::new()
+    );
+    let redirects =
+        dst_pool.domains().find_by_authority("yli.test", None).await.unwrap().unwrap().redirects;
+    assert_eq!(redirects.base_url_redirect.as_deref(), Some("https://keep.example/"));
+    assert_eq!(redirects.regular_404_redirect.as_deref(), Some("https://fill.example/"));
+    server_handle.abort();
     dst_pool.close().await;
 }

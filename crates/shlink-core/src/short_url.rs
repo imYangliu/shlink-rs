@@ -321,7 +321,7 @@ pub fn validate_short_url_creation(
     if let Some(slug) = &custom_slug {
         validate_code(&format!("{prefix}{slug}"))?;
     }
-    if input.max_visits.is_some_and(|m| m == 0 || i32::try_from(m).is_err()) {
+    if input.max_visits.is_some_and(|m| i32::try_from(m).is_err()) {
         return Err(CoreError::validation(vec![(
             "maxVisits".into(),
             "Outside supported range".into(),

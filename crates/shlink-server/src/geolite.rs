@@ -12,9 +12,19 @@ use tracing::{debug, info, warn};
 const GEOLITE_LOCK_KEY: &str = "geolite-db-download";
 const GEOLITE_LOCK_TTL: Duration = Duration::from_secs(120);
 
-/// Spawn a non-blocking background task to download the initial `GeoLite2-City.mmdb` file
-/// if a license key is configured, initial download is not skipped, and the file does not yet exist.
-pub fn spawn_initial_geolite_download(state: AppState) {
+const DAY: Duration = Duration::from_hours(24);
+
+async fn needs_refresh(path: &Path) -> bool {
+    match tokio::fs::metadata(path).await {
+        Ok(meta) => {
+            meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > DAY * 30)
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Check on startup and daily without blocking HTTP requests.
+pub fn spawn_geolite_updates(state: AppState) {
     let Some(license_key) = state
         .config
         .geolite
@@ -27,12 +37,14 @@ pub fn spawn_initial_geolite_download(state: AppState) {
         return;
     };
 
-    if state.config.geolite.skip_initial_download {
-        debug!("Skipping initial GeoLite2 download because SKIP_INITIAL_GEOLITE_DOWNLOAD=true");
-        return;
-    }
-
-    if Path::new(&state.config.geolite.db_path).exists() {
+    if state.config.geolite.skip_initial_download
+        || !state.config.tracking.is_geolocation_relevant()
+        || !state
+            .config
+            .geolite
+            .strategies
+            .contains(&shlink_core::config::GeolocationStrategy::GeoLite2)
+    {
         return;
     }
 
@@ -45,7 +57,12 @@ pub fn spawn_initial_geolite_download(state: AppState) {
     };
 
     tokio::spawn(async move {
-        attempt_geolite_download(&state, &license_key, &downloader).await;
+        let mut timer = tokio::time::interval(DAY);
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            attempt_geolite_download(&state, &license_key, &downloader).await;
+        }
     });
 }
 
@@ -59,6 +76,9 @@ pub async fn attempt_geolite_download(
     let fs_id = state.config.geolite.db_path.clone();
     let db_path = Path::new(&fs_id);
 
+    if !needs_refresh(db_path).await {
+        return;
+    }
     let fs_id_lookup = fs_id.clone();
     let recent = match run_db(state.db.clone(), move |db| async move {
         db.geolocation_updates().recent_updates(&fs_id_lookup, 15).await
@@ -67,7 +87,7 @@ pub async fn attempt_geolite_download(
     {
         Ok(rows) => rows,
         Err(err) => {
-            warn!("Failed querying geolocation_db_updates for initial download: {err}");
+            warn!("Failed querying geolocation_db_updates for automatic download: {err}");
             return;
         }
     };
@@ -75,9 +95,14 @@ pub async fn attempt_geolite_download(
     let decision =
         evaluate_geolite_update_decision(&recent, db_path.is_file(), Some(license_key), Utc::now());
 
-    let GeoLiteUpdateDecision::DownloadRequired { reason, .. } = decision else {
-        debug!(?decision, "Initial GeoLite2 background download skipped");
-        return;
+    // File mtime wins over a recent DB success if an older file was restored.
+    let reason = match decision {
+        GeoLiteUpdateDecision::DownloadRequired { reason, .. } => reason,
+        GeoLiteUpdateDecision::UpToDate => "Local database older than 30 days".into(),
+        _ => {
+            debug!(?decision, "GeoLite2 background download skipped");
+            return;
+        }
     };
 
     let lock_token = if let Some(redis) = state.redis.as_ref() {
@@ -113,7 +138,7 @@ pub async fn attempt_geolite_download(
         }
     };
 
-    info!(path = %db_path.display(), "Downloading initial GeoLite2 database in background");
+    info!(path = %db_path.display(), "Downloading GeoLite2 database in background");
     let dl_result = downloader.download_to_path(license_key, db_path).await;
 
     if let Some((redis, token)) = lock_token {
@@ -130,21 +155,7 @@ pub async fn attempt_geolite_download(
             {
                 warn!("Failed marking GeoLite2 download success in database: {err}");
             }
-            match GeoIpReader::from_file(db_path) {
-                Ok(reader) => {
-                    *state.geoip.write().await = Some(reader);
-                    info!(
-                        path = %db_path.display(),
-                        "GeoLite2 database downloaded and hot-swapped into AppState"
-                    );
-                }
-                Err(err) => {
-                    warn!(
-                        path = %db_path.display(),
-                        "GeoLite2 database downloaded but failed to load into GeoIpReader: {err}"
-                    );
-                }
-            }
+            install_and_backfill(state, db_path).await;
         }
         Err(err) => {
             warn!("Background GeoLite2 download failed: {err}");
@@ -155,6 +166,32 @@ pub async fn attempt_geolite_download(
             })
             .await;
         }
+    }
+}
+
+async fn install_and_backfill(state: &AppState, db_path: &Path) {
+    let path = db_path.to_owned();
+    match tokio::task::spawn_blocking(move || GeoIpReader::from_file(path)).await {
+        Ok(Ok(reader)) => {
+            *state.geoip.write().await = Some(reader.clone());
+            info!(path = %db_path.display(), "GeoLite2 database hot-swapped");
+            let result = run_db(state.db.clone(), move |db| async move {
+                db.visits()
+                    .locate_unlocated_visits(false, false, |ip| {
+                        reader.resolve_ip_str(ip).ok().flatten()
+                    })
+                    .await
+            })
+            .await;
+            match result {
+                Ok((located, ignored)) => {
+                    info!(located, ignored, "GeoLite2 backfill finished");
+                }
+                Err(e) => warn!("GeoLite2 backfill failed: {e}"),
+            }
+        }
+        Ok(Err(e)) => warn!("Failed loading GeoLite2 database: {e}"),
+        Err(e) => warn!("GeoLite2 reader task failed: {e}"),
     }
 }
 
@@ -214,6 +251,70 @@ mod tests {
         let db = DatabasePool::connect(&cfg.db).await.unwrap();
         db.migrate(None).await.unwrap();
         AppState::new(Arc::new(cfg), db)
+    }
+
+    #[tokio::test]
+    async fn stale_database_is_replaced_and_visits_backfilled() {
+        use shlink_e2e::{TempDirGuard, TestGeoEntry, build_minimal_geolite_mmdb};
+        let dir = TempDirGuard::new("geo-refresh");
+        let path = dir.path().join("city.mmdb");
+        assert!(needs_refresh(&path).await);
+        let state = setup_test_state(&path, Some("key"), false).await;
+        let record = shlink_db::RecordVisitInput {
+            short_url_id: None,
+            visit_type: shlink_core::VisitType::Regular404,
+            visitor: shlink_core::Visitor::from_params(
+                "test",
+                "",
+                Some("8.8.8.8"),
+                "https://test/missing",
+                None,
+                None,
+            ),
+            date: Utc::now(),
+        };
+        state.db.visits().record_visit(&record).await.unwrap();
+        let bytes = build_minimal_geolite_mmdb(&[TestGeoEntry {
+            cidr_ip: "8.8.8.0".parse().unwrap(),
+            prefix_len: 24,
+            country_code: "ES",
+            country_name: "Spain",
+            city_name: "Madrid",
+            region_name: "Madrid",
+            timezone: "Europe/Madrid",
+            latitude: 40.4,
+            longitude: -3.7,
+        }]);
+        let archive = build_sample_tar_gz("GeoLite2-City/city.mmdb", &bytes);
+        let app = Router::new().route("/download", get(move || async move { archive }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let dl = GeoLiteDownloader::with_url_template(format!("http://{addr}/download")).unwrap();
+        std::fs::write(&path, b"old").unwrap();
+        assert!(!needs_refresh(&path).await);
+        attempt_geolite_download(&state, "key", &dl).await;
+        assert!(state.geoip.read().await.is_none());
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - DAY * 31)
+            .unwrap();
+        assert!(needs_refresh(&path).await);
+        attempt_geolite_download(&state, "key", &dl).await;
+        assert!(!needs_refresh(&path).await);
+        assert!(state.geoip.read().await.is_some());
+        let (rows, _) = state
+            .db
+            .visits()
+            .list_orphan_visits(&shlink_core::ListOrphanVisitsParams::default(), "test", None)
+            .await
+            .unwrap();
+        assert_eq!(rows[0].visit_location.as_ref().unwrap().city_name, "Madrid");
+        server.abort();
     }
 
     #[tokio::test]
@@ -300,7 +401,7 @@ mod tests {
         let mmdb_path = temp_dir.join("GeoLite2-City.mmdb");
 
         let state_no_key = setup_test_state(&mmdb_path, None, false).await;
-        spawn_initial_geolite_download(state_no_key.clone());
+        spawn_geolite_updates(state_no_key.clone());
         assert_eq!(
             state_no_key
                 .db
@@ -312,7 +413,7 @@ mod tests {
         );
 
         let state_skip = setup_test_state(&mmdb_path, Some("key"), true).await;
-        spawn_initial_geolite_download(state_skip.clone());
+        spawn_geolite_updates(state_skip.clone());
         assert_eq!(
             state_skip
                 .db

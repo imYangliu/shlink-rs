@@ -243,8 +243,13 @@ pub async fn run_visits<W: Write>(
 ) -> Result<(), CliError> {
     let dom =
         io.require_or_prompt(domain, "For what domain do you want to get visits?", "domain")?;
-    let date_range =
-        parse_date_range(start_date.as_deref(), end_date.as_deref(), "--start-date", "--end-date")?;
+    let date_range = parse_date_range(
+        io.timezone,
+        start_date.as_deref(),
+        end_date.as_deref(),
+        "--start-date",
+        "--end-date",
+    )?;
 
     let per_page = if format == VisitsFormat::Full { ALL_ITEMS_PER_PAGE } else { 1000 };
     let mut page = 1_u64;

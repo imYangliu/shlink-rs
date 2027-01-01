@@ -4,7 +4,6 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::Parser;
 use shlink_cli::{Cli, execute_non_serve, exit_code_for_error};
 use shlink_core::AppConfig;
 use shlink_core::config::LogsFormat;
@@ -18,7 +17,7 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> ExitCode {
     let _ = dotenvy::dotenv();
 
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse_compatible(std::env::args_os()) {
         Ok(cli) => cli,
         Err(err) => {
             let code = err.exit_code();
@@ -95,7 +94,7 @@ async fn run_server(config: Arc<AppConfig>) -> anyhow::Result<()> {
     }
     let state = AppState::new(Arc::clone(&config), db);
     let shutdown_db = state.db.clone();
-    geolite::spawn_initial_geolite_download(state.clone());
+    geolite::spawn_geolite_updates(state.clone());
 
     let app = build_router(state);
     let bind_target = format!("{}:{}", config.server.host, config.server.port);

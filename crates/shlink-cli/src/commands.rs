@@ -13,6 +13,25 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// Symfony accepts multi-letter shortcuts. Expand only exact options for this subcommand.
+    pub fn try_parse_compatible(
+        args: impl IntoIterator<Item = std::ffi::OsString>,
+    ) -> Result<Self, clap::Error> {
+        let mut args: Vec<_> = args.into_iter().collect();
+        if args.get(1).is_some_and(|s| s == "short-url:list") {
+            for arg in &mut args[2..] {
+                *arg = match arg.to_str() {
+                    Some("--") => break,
+                    Some("-kn") => "--api-key-name".into(),
+                    Some("-st") => "--search-term".into(),
+                    Some("-et") => "--exclude-tag".into(),
+                    _ => continue,
+                };
+            }
+        }
+        Self::try_parse_from(args)
+    }
+
     /// Returns `true` when the CLI invocation should start the HTTP server (`serve` or no subcommand).
     #[must_use]
     pub fn is_serve(&self) -> bool {
@@ -172,7 +191,7 @@ pub enum Commands {
         #[arg(short = 'u', long = "valid-until")]
         valid_until: Option<String>,
         /// Maximum number of visits for this short URL
-        #[arg(short = 'm', long = "max-visits")]
+        #[arg(short = 'm', long = "max-visits", value_parser = clap::value_parser!(u64).range(..=2_147_483_647))]
         max_visits: Option<u64>,
         /// A descriptive title for the short URL
         #[arg(long = "title")]
@@ -230,7 +249,7 @@ pub enum Commands {
         #[arg(long = "clear-valid-until")]
         clear_valid_until: bool,
         /// Limit the number of visits for this short URL
-        #[arg(short = 'm', long = "max-visits")]
+        #[arg(short = 'm', long = "max-visits", value_parser = clap::value_parser!(u64).range(..=2_147_483_647))]
         max_visits: Option<u64>,
         /// Clear the maxVisits limit
         #[arg(long = "clear-max-visits")]
@@ -265,7 +284,7 @@ pub enum Commands {
         domain: Option<String>,
     },
 
-    /// List all short URLs
+    /// List all short URLs (-st search term, -et excluded tag, -kn API key name)
     #[command(name = "short-url:list")]
     ShortUrlList {
         /// The first page to list (10 items per page unless --all is provided)

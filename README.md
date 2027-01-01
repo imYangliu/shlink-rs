@@ -39,7 +39,7 @@
 - **All 5 Shlink Database Engines**: SQLite (zero-config default with WAL mode), PostgreSQL, MySQL, MariaDB (`sqlx`), and Microsoft SQL Server / MSSQL (`tiberius` + `bb8`), with automatic schema migrations on server startup.
 - **Rich Shortening & Routing**: Custom slugs, multi-segment slugs, path prefixes, `validSince` / `validUntil`, `maxVisits`, multi-domain hosting with per-domain not-found redirects (`base_url`, `regular_404`, `invalid_short_url`), 11 dynamic redirect condition types (`device`, `browser`, `language`, `query-param`, `any-value-query-param`, `valueless-query-param`, `ip-address`, `geolocation-country-code`, `geolocation-city-name`, `before-date`, `after-date`), built-in QR code generation (`PNG`, `SVG`, `WebP`), 1×1 GIF tracking pixel, dynamic `/robots.txt`, and SSRF-guarded HTML `<title>` auto-resolution.
 - **Privacy-Aware Analytics & GeoIP**: Non-orphan and orphan visit tracking, MaxMind GeoLite2-City auto-download and IP geolocation (`visit:download-db` / `visit:locate`), IP anonymization (`ANONYMIZE_REMOTE_ADDR=true` by default), and granular tracking opt-outs.
-- **Ecosystem Integrations & Importers**: Redis caching and Pub/Sub, Mercure real-time hub updates, RabbitMQ AMQP publishing, Matomo analytics (live and historical backfill), Webhooks (with optional HMAC secrets), and idempotent URL/visit imports from `shlink`, `bitly`, `yourls`, and `csv`.
+- **Integrations and imports** include Redis Pub/Sub and GeoLite2 distributed locks, Mercure, RabbitMQ, Matomo and optionally HMAC-signed webhooks. Import Shlink via its live REST API or JSON. The `bitly`, `yourls` and `csv` adapters parse exports from files or URLs only. Kutt is unsupported.
 - **Single-Binary CLI + Server**: 34 subcommands mirroring Shlink's `bin/cli`, plus `<KEY>_FILE` secret file support for every configuration variable.
 
 ## Benchmarks
@@ -275,12 +275,12 @@ Run `shlink-rs --help` or `shlink-rs <command> --help` for full flags. Running `
 | `HOST` | `0.0.0.0` | Listen address |
 | `PORT` | `8080` | Listen port |
 | `DEFAULT_DOMAIN` | `localhost:<PORT>` | Default short URL authority |
-| `IS_HTTPS_ENABLED` | `false` | Emit `https://` URLs by default |
+| `IS_HTTPS_ENABLED` | `true` | Emit `https://` URLs by default |
 | `BASE_PATH` | `""` | Optional URL path prefix (e.g. `/shlink`) |
 | `WEB_UI_ENABLED` | `false` (`true` if `WEB_UI_DIR` is set) | Serve the Admin UI at `/admin` (legacy alias: `EMBEDDED_WEB_UI_ENABLED`) |
 | `WEB_UI_DIR` | — | Path to a built `web/dist` static directory served at `/admin` |
 | `INITIAL_API_KEY` | — | Seed an initial API key on startup if no keys exist |
-| `TIMEZONE` | `UTC` | Server timezone |
+| `TIMEZONE` | `UTC` | IANA zone for REST and CLI dates and date rules without offsets. Explicit offsets take precedence. Supply an offset for ambiguous or nonexistent local times at DST transitions. |
 | `LOGS_FORMAT` | `console` | Log format (`console` or `json`) |
 | `RUST_LOG` | `info,shlink_rs=debug,shlink_rest=debug` | Log level filter (`warn` for non-`serve` CLI commands) |
 | `TRUSTED_PROXIES` | — | Trusted proxy IP/CIDR CSV list or fixed positive proxy hop count |
@@ -309,13 +309,13 @@ Run `shlink-rs --help` or `shlink-rs <command> --help` for full flags. Running `
 | `MULTI_SEGMENT_SLUGS_ENABLED` | `false` | Allow slashes in custom slugs (alias: `MULTI_SEGMENT_CUSTOM_SLUGS_ENABLED`) |
 | `SHORT_URL_TRAILING_SLASH` | `false` | Allow trailing slashes on short URLs (alias: `TRAILING_SLASH_ENABLED`) |
 | `REDIRECT_EXTRA_PATH_MODE` | `default` | Extra path handling (`default`, `append`, `ignore`) |
-| `REDIRECT_STATUS_CODE` | `302` | Redirect HTTP status (`301`, `302`, `307`, `308`) |
+| `REDIRECT_STATUS_CODE` | `302` | 301/302 accept GET and HEAD. 307/308 allow other methods too. Pixel, QR and robots.txt remain GET/HEAD only. |
 | `REDIRECT_CACHE_LIFETIME` | `30` | Cache lifetime in seconds for redirects |
 | `REDIRECT_CACHE_VISIBILITY` | `private` | Cache-Control visibility (`private` or `public`) |
 | `DEFAULT_BASE_URL_REDIRECT` | — | Default redirect for `/` |
 | `DEFAULT_REGULAR_404_REDIRECT` | — | Default redirect for regular 404 responses |
 | `DEFAULT_INVALID_SHORT_URL_REDIRECT` | — | Default redirect for invalid short codes |
-| `DELETE_SHORT_URL_THRESHOLD` | `15` | Visits safety threshold on delete (`false`/empty disables check) |
+| `DELETE_SHORT_URL_THRESHOLD` | — | Off when unset. An integer blocks deletion at or above the threshold. Empty, `false`, `null`, `none` and `disabled` turn it off. |
 
 ### Tracking, GeoLite2, CORS and Robots
 
@@ -329,9 +329,10 @@ Run `shlink-rs --help` or `shlink-rs <command> --help` for full flags. Running `
 | `DISABLE_REFERRER_TRACKING` | `false` | Do not persist HTTP `Referer` |
 | `DISABLE_UA_TRACKING` | `false` | Do not persist `User-Agent` |
 | `DISABLE_TRACKING_FROM` | — | CSV list of IPs/CIDRs/wildcards excluded from tracking |
+| `GEOLOCATION_STRATEGIES` | `geolite2` | Ordered fallback, e.g. `cloudflare,geolite2`. CF headers require a trusted peer in `TRUSTED_PROXIES`. Unknown strategies fail startup. |
 | `GEOLITE_LICENSE_KEY` | — | MaxMind license key for GeoLite2-City downloads |
 | `GEOLITE_DB_PATH` | `data/GeoLite2-City.mmdb` | Path to local GeoLite2 `.mmdb` database |
-| `SKIP_INITIAL_GEOLITE_DOWNLOAD` | `false` | Skip automatic GeoLite2 download on startup |
+| `SKIP_INITIAL_GEOLITE_DOWNLOAD` | `false` | Skip both startup and daily automatic downloads. |
 | `CORS_ALLOW_ORIGIN` | `*` | `*`, `<origin>`, `<authority_whitelist>`, or CSV origins |
 | `CORS_ALLOW_CREDENTIALS` | `false` | Emit `Access-Control-Allow-Credentials: true` |
 | `CORS_MAX_AGE` | `3600` | Preflight cache duration in seconds |
@@ -408,6 +409,12 @@ make db-down
 - For browser smoke tests of the embedded Admin UI, build the binary (`cargo build --bin shlink-rs`) and run `node scripts/admin-browser.cjs` with Playwright and Chromium installed.
 
 ## Production and Upgrade Notes
+
+- **Before upgrading** explicitly set `IS_HTTPS_ENABLED=false` for plain HTTP and `DELETE_SHORT_URL_THRESHOLD=15` to keep the previous deletion guard. A limit of `maxVisits=0` disables a link immediately. Set it to `null` to clear the limit.
+- **Location and privacy** When GeoLite2 is selected, licensed and IP tracking is active, the server checks the database at startup and every 24 hours. Missing files and files modified over 30 days ago trigger a download, hot reload and backfill of unlocated visits. Disabling tracking or IP tracking also disables location-based routing. Have trusted proxies overwrite incoming CF headers. IPv6 defaults to /48 anonymization. Matomo receives only addresses processed by the tracking policy.
+- **Compatibility** Custom domain ports are preserved. Reserved routes include `admin`, `rest` and `robots.txt`. Webhooks and `GET /{shortCode}/qr-code` remain available. Restricted keys receive `501 mercure-not-configured` on the Mercure info endpoint.
+- **Messaging and caching** Direct Redis connections provide Pub/Sub and GeoLite2 distributed locking only. There is no general query cache, Sentinel or Cluster support. RabbitMQ uses durable direct exchanges and same-name queues with an empty routing key and raw JSON payloads. Migrate old fanout exchanges and update consumers expecting a wrapper before upgrading.
+- **Repeat imports** Shlink imports replace rules on previously imported links, including clearing rules. Domain redirects fill empty destination fields only.
 
 - **API Key Hygiene**: Rotate previously seeded/exposed keys and remove `INITIAL_API_KEY` after initial bootstrap. Startup migration redacts legacy key names that exactly match their own credential hash, but cannot revoke leaked copies. The embedded Admin UI clears legacy saved credentials and keeps profiles in memory only until logout or reload.
 - **Database TLS**: Set `DB_USE_ENCRYPTION=true` for verified TLS on network database connections, and optionally supply a PEM CA certificate via `DB_TLS_CA`.

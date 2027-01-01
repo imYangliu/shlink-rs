@@ -185,6 +185,14 @@ fn default_from_config(key: &str, cfg: &AppConfig) -> Option<String> {
         "DB_PORT" => cfg.db.port.map(|p| p.to_string()),
         "DB_TLS_CA" => cfg.db.tls_ca.clone(),
         "DB_USE_ENCRYPTION" => Some(cfg.db.use_encryption.to_string()),
+        "GEOLOCATION_STRATEGIES" => Some(
+            cfg.geolite
+                .strategies
+                .iter()
+                .map(shlink_core::config::GeolocationStrategy::as_str)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
         "GEOLITE_LICENSE_KEY" => cfg.geolite.license_key.clone(),
         "GEOLITE_DB_PATH" => Some(cfg.geolite.db_path.clone()),
         "CACHE_NAMESPACE" => Some(cfg.redis.cache_namespace.clone()),
@@ -286,7 +294,7 @@ fn default_from_config(key: &str, cfg: &AppConfig) -> Option<String> {
                 Some(cfg.robots.user_agents.join(","))
             }
         }
-        "TIMEZONE" => Some(cfg.server.timezone.clone()),
+        "TIMEZONE" => Some(cfg.server.timezone.to_string()),
         "INITIAL_API_KEY" => cfg.initial_api_key.clone(),
         "SKIP_INITIAL_GEOLITE_DOWNLOAD" => Some(cfg.geolite.skip_initial_download.to_string()),
         "REAL_TIME_UPDATES_TOPICS" => Some(

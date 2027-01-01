@@ -72,7 +72,7 @@ fn parse_list_tags_params(query: &RawQuery) -> Result<ListTagsParams, RestError>
 
 pub fn parse_list_visits_params(
     query: &RawQuery,
-    default_domain: &str,
+    config: &shlink_core::AppConfig,
 ) -> Result<ListVisitsParams, RestError> {
     let mut errors = Vec::new();
     let page = match query.get_u64("page") {
@@ -93,14 +93,14 @@ pub fn parse_list_visits_params(
             ALL_ITEMS_PER_PAGE
         }
     };
-    let start_date = match query.get_date("startDate") {
+    let start_date = match query.get_date("startDate", config.server.timezone) {
         Ok(d) => d,
         Err(e) => {
             errors.push(("startDate".to_string(), e));
             None
         }
     };
-    let end_date = match query.get_date("endDate") {
+    let end_date = match query.get_date("endDate", config.server.timezone) {
         Ok(d) => d,
         Err(e) => {
             errors.push(("endDate".to_string(), e));
@@ -112,7 +112,7 @@ pub fn parse_list_visits_params(
     }
 
     let exclude_bots = query.get_bool_tolerant("excludeBots", false);
-    let default_auth = normalize_domain_authority(default_domain);
+    let default_auth = normalize_domain_authority(&config.default_domain);
     let domain = query.get_non_empty("domain").map(|raw| {
         let norm = normalize_domain_authority(raw);
         if !default_auth.is_empty() && norm.eq_ignore_ascii_case(&default_auth) {
@@ -222,7 +222,7 @@ pub async fn tag_visits_handler(
     Path(tag): Path<String>,
     ShlinkQuery(query): ShlinkQuery,
 ) -> Result<Json<VisitsListResponse<VisitDto>>, RestError> {
-    let params = parse_list_visits_params(&query, &state.config.default_domain)?;
+    let params = parse_list_visits_params(&query, &state.config)?;
     let (data, pagination) = run_db(state.db.clone(), move |db| async move {
         db.visits().list_tag_visits(&tag, &params, Some(&api_key)).await
     })

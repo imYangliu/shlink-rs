@@ -38,7 +38,7 @@ pub async fn run_manage_rules<W: Write>(
     if let Some(raw_json) = rules_json {
         let parsed: Vec<SetShortUrlRedirectRule> = serde_json::from_str(&raw_json)
             .map_err(|e| CliError::InvalidInput(format!("Invalid --rules JSON: {e}")))?;
-        validate_rules(&parsed)?;
+        validate_rules(&parsed, io.timezone)?;
         let saved = pool.redirect_rules().set_rules(short_url.id, &parsed).await?;
         render_rules_table(io, &saved)?;
         writeln!(io.out, "Rules properly saved")?;
@@ -59,13 +59,16 @@ pub async fn run_manage_rules<W: Write>(
         .into_iter()
         .map(|r| SetShortUrlRedirectRule { long_url: r.long_url, conditions: r.conditions })
         .collect();
-    validate_rules(&set_rules)?;
+    validate_rules(&set_rules, io.timezone)?;
     pool.redirect_rules().set_rules(short_url.id, &set_rules).await?;
     writeln!(io.out, "Rules properly saved")?;
     Ok(())
 }
 
-fn validate_rules(rules: &[SetShortUrlRedirectRule]) -> Result<(), CliError> {
+fn validate_rules(
+    rules: &[SetShortUrlRedirectRule],
+    timezone: shlink_core::serde_dates::Tz,
+) -> Result<(), CliError> {
     for (idx, rule) in rules.iter().enumerate() {
         validate_long_url(&rule.long_url).map_err(|e| {
             CliError::InvalidInput(format!("Rule #{} has invalid longUrl: {e}", idx + 1))
@@ -91,7 +94,7 @@ fn validate_rules(rules: &[SetShortUrlRedirectRule]) -> Result<(), CliError> {
                 )));
             }
             let val = cond.match_value.as_deref().unwrap_or("");
-            if !cond.condition_type.is_valid_value(val) {
+            if !cond.condition_type.is_valid_in_zone(val, timezone) {
                 return Err(CliError::InvalidInput(format!(
                     "Rule #{} has invalid matchValue '{val}' for condition type '{}'",
                     idx + 1,
@@ -297,7 +300,7 @@ fn prompt_new_rule<W: Write>(
             }
             RedirectConditionType::BeforeDate | RedirectConditionType::AfterDate => {
                 let raw = io.require_or_prompt(None, "Date to match (ISO-8601)?", "matchValue")?;
-                let dt = parse_optional_date(Some(&raw), "date")?
+                let dt = parse_optional_date(io.timezone, Some(&raw), "date")?
                     .ok_or_else(|| CliError::InvalidInput("Invalid date".to_string()))?;
                 RedirectCondition {
                     condition_type: ctype,

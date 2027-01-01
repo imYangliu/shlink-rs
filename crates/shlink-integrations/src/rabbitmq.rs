@@ -7,7 +7,6 @@ use lapin::options::{
 };
 use lapin::types::FieldTable;
 use lapin::{BasicProperties, Channel, Connection, ConnectionProperties, ExchangeKind};
-use serde::Serialize;
 use serde_json::Value;
 use shlink_core::config::RabbitMqConfig;
 use shlink_core::realtime::RealTimeUpdate;
@@ -17,10 +16,8 @@ use crate::error::{IntegrationError, IntegrationResult};
 
 const RABBITMQ_TIMEOUT: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Serialize)]
-struct RabbitMqEnvelope<'a> {
-    topic: &'a str,
-    payload: &'a Value,
+fn message_body(payload: &Value) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(payload)
 }
 
 /// Async AMQP 0-9-1 publisher built on `lapin`.
@@ -132,7 +129,7 @@ impl RabbitMqPublisher {
             RABBITMQ_TIMEOUT,
             channel.exchange_declare(
                 topic,
-                ExchangeKind::Fanout,
+                ExchangeKind::Direct,
                 ExchangeDeclareOptions { durable: true, ..Default::default() },
                 FieldTable::default(),
             ),
@@ -186,9 +183,9 @@ impl RabbitMqPublisher {
     }
 
     /// Declare durable queue & exchange for `topic` (once per channel lifetime) and publish
-    /// a persistent JSON message `{ "topic": ..., "payload": ... }`.
+    /// the persistent JSON payload directly.
     pub async fn publish(&self, topic: &str, payload: &Value) -> IntegrationResult<()> {
-        let body = serde_json::to_vec(&RabbitMqEnvelope { topic, payload })?;
+        let body = message_body(payload)?;
 
         let mut guard = self.state.lock().await;
         let channel = self.ensure_channel(&mut guard).await?;
@@ -201,7 +198,7 @@ impl RabbitMqPublisher {
 
         let confirm = tokio::time::timeout(
             RABBITMQ_TIMEOUT,
-            channel.basic_publish(topic, topic, BasicPublishOptions::default(), &body, properties),
+            channel.basic_publish(topic, "", BasicPublishOptions::default(), &body, properties),
         )
         .await
         .map_err(|_| {
@@ -284,6 +281,11 @@ fn rejects_unconfirmed_and_negative_acknowledgments() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn publishes_raw_payload() {
+        let payload = serde_json::json!({"visit":{"potentialBot":false}});
+        assert_eq!(super::message_body(&payload).unwrap(), br#"{"visit":{"potentialBot":false}}"#);
+    }
     use super::*;
 
     #[test]

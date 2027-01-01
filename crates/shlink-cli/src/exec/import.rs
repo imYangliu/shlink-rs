@@ -7,7 +7,9 @@ use shlink_core::{
     hash_api_key, normalize_domain_authority,
 };
 use shlink_db::{DatabasePool, RecordVisitInput};
-use shlink_integrations::{ShlinkRestImportClient, fetch_import_content, parse_import};
+use shlink_integrations::{
+    ShlinkRestImportClient, fetch_import_content, importers::parse_import_in_zone,
+};
 
 use crate::commands::ImportSourceArg;
 use crate::error::CliError;
@@ -53,7 +55,8 @@ pub async fn run_import<W: Write>(
             if trimmed_key.is_empty() {
                 return Err(CliError::InvalidInput("--api-key cannot be empty".to_string()));
             }
-            let client = ShlinkRestImportClient::new(remote_url, trimmed_key)?;
+            let client = ShlinkRestImportClient::new(remote_url, trimmed_key)?
+                .with_timezone(config.server.timezone);
             return run_live_shlink_import(
                 pool,
                 config,
@@ -67,7 +70,8 @@ pub async fn run_import<W: Write>(
             .await;
         }
         if let Some(ref tok) = token {
-            let client = ShlinkRestImportClient::new(remote_url, tok)?;
+            let client =
+                ShlinkRestImportClient::new(remote_url, tok)?.with_timezone(config.server.timezone);
             if client.probe_is_shlink_api().await {
                 return run_live_shlink_import(
                     pool,
@@ -104,7 +108,7 @@ pub async fn run_import<W: Write>(
     };
 
     let source: ImportSource = source_arg.into();
-    let parsed = parse_import(&source, &raw)?;
+    let parsed = parse_import_in_zone(&source, &raw, config.server.timezone)?;
 
     apply_domain_redirects(pool, &parsed.domains).await?;
 
@@ -117,7 +121,7 @@ pub async fn run_import<W: Write>(
     for mut item in parsed.shlink_urls {
         normalize_item_domain(&mut item, &config.default_domain);
         let (entity, created) =
-            upsert_imported_short_url(pool, config, &mut item, import_short_codes).await?;
+            upsert_imported_short_url(pool, config, &mut item, import_short_codes, true).await?;
         if created {
             imported_urls += 1;
         } else {
@@ -171,13 +175,20 @@ async fn run_live_shlink_import<W: Write>(
             let mut item = live.short_url;
             let raw_domain = item.domain.clone();
             normalize_item_domain(&mut item, &config.default_domain);
+            let mut sync_rules = true;
             if live.has_redirect_rules != Some(false) && item.redirect_rules.is_empty() {
-                item.redirect_rules =
-                    client.fetch_redirect_rules(&item.short_code, raw_domain.as_deref()).await?;
+                if let Some(rules) =
+                    client.fetch_available_rules(&item.short_code, raw_domain.as_deref()).await?
+                {
+                    item.redirect_rules = rules;
+                } else {
+                    sync_rules = false;
+                }
             }
             let orig_short_code = item.short_code.clone();
             let (entity, created) =
-                upsert_imported_short_url(pool, config, &mut item, import_short_codes).await?;
+                upsert_imported_short_url(pool, config, &mut item, import_short_codes, sync_rules)
+                    .await?;
             if created {
                 imported_urls += 1;
             } else {
@@ -292,15 +303,18 @@ async fn apply_domain_redirects(
         }
         pool.domains()
             .patch_redirects(&auth, None, |current| NotFoundRedirects {
-                base_url_redirect: dom.base_url_redirect.clone().or(current.base_url_redirect),
-                regular_404_redirect: dom
+                base_url_redirect: current
+                    .base_url_redirect
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| dom.base_url_redirect.clone()),
+                regular_404_redirect: current
                     .regular_404_redirect
-                    .clone()
-                    .or(current.regular_404_redirect),
-                invalid_short_url_redirect: dom
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| dom.regular_404_redirect.clone()),
+                invalid_short_url_redirect: current
                     .invalid_short_url_redirect
-                    .clone()
-                    .or(current.invalid_short_url_redirect),
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| dom.invalid_short_url_redirect.clone()),
             })
             .await?;
     }
@@ -312,6 +326,7 @@ async fn upsert_imported_short_url(
     config: &AppConfig,
     item: &mut ImportedShortUrl,
     import_short_codes: bool,
+    sync_rules: bool,
 ) -> Result<(ShortUrlEntity, bool), CliError> {
     let keep = import_short_codes && !item.short_code.is_empty();
     if item.short_code.is_empty() {
@@ -325,6 +340,9 @@ async fn upsert_imported_short_url(
         .await?;
 
     if let Some(found) = existing {
+        if sync_rules && item.source == ImportSource::Shlink {
+            pool.redirect_rules().set_rules(found.id, &item.rules_for_update()).await?;
+        }
         Ok((found, false))
     } else {
         let created = pool
