@@ -1242,6 +1242,80 @@ async fn embedded_ui_feature_serves_bundled_assets_when_enabled() {
 }
 
 #[tokio::test]
+async fn not_found_html_pages_match_type_and_omit_server_fingerprint() {
+    let mut cfg = test_config();
+    cfg.embedded_web_ui_enabled = false;
+    cfg.server.embedded_web_ui_enabled = false;
+    cfg.not_found_redirects.base_url_redirect = None;
+    cfg.not_found_redirects.regular_404_redirect = None;
+    cfg.not_found_redirects.invalid_short_url_redirect = None;
+    let db = setup_db().await;
+    let app = build_router(AppState::new(Arc::new(cfg), db));
+
+    // Single-segment missing code -> InvalidShortUrl template
+    let resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/missing-code").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    let invalid_html = String::from_utf8(body_bytes(resp).await).unwrap();
+    assert!(invalid_html.contains("This short link does not exist"));
+    assert!(!invalid_html.to_ascii_lowercase().contains("shlink"));
+
+    // Multi-segment missing path -> Regular404 template
+    let resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/missing/deep/path").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    let regular_html = String::from_utf8(body_bytes(resp).await).unwrap();
+    assert!(regular_html.contains("This page could not be found."));
+    assert!(!regular_html.to_ascii_lowercase().contains("shlink"));
+
+    // Unconfigured base URL -> Regular404 template
+    let resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    let root_html = String::from_utf8(body_bytes(resp).await).unwrap();
+    assert!(root_html.contains("This page could not be found."));
+
+    // HEAD request returns empty body with text/html header
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::HEAD)
+                .uri("/missing-code")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(body_bytes(resp).await, Vec::<u8>::new());
+}
+
+#[tokio::test]
 async fn visits_endpoints_threshold_head_and_privacy_flags() {
     let mut cfg = test_config();
     cfg.embedded_web_ui_enabled = false;

@@ -30,6 +30,214 @@ use crate::extractors::{
 /// 1x1 transparent GIF (`image/gif`) matching Shlink's `PixelResponse`.
 const TRANSPARENT_PIXEL_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
 
+const INVALID_SHORT_URL_HTML: &str = r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="color-scheme" content="light dark" />
+    <title>404 — Invalid Link</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090b'/%3E%3Cpath d='M10.5 21.5L21.5 10.5' stroke='%23fafafa' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <style>
+      :root {
+        --bg: #fafafa;
+        --fg: #09090b;
+        --muted: #71717a;
+        --border: #e4e4e7;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #000000;
+          --fg: #ededed;
+          --muted: #a1a1aa;
+          --border: #27272a;
+        }
+      }
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; }
+      body {
+        background: var(--bg);
+        color: var(--fg);
+        font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      main {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 20px;
+        max-width: 560px;
+      }
+      .code {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+      }
+      .divider {
+        width: 1px;
+        height: 42px;
+        background: var(--border);
+        flex-shrink: 0;
+      }
+      .message h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 1.5;
+        color: var(--fg);
+      }
+      .message p {
+        margin: 2px 0 0;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      @media (max-width: 520px) {
+        main {
+          flex-direction: column;
+          text-align: center;
+          gap: 14px;
+        }
+        .divider {
+          width: 40px;
+          height: 1px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p class="code">404</p>
+      <span class="divider" aria-hidden="true"></span>
+      <div class="message">
+        <h1>This short link does not exist or is no longer active.</h1>
+        <p>Check that the URL was copied completely without extra punctuation.</p>
+      </div>
+    </main>
+  </body>
+</html>
+"#;
+
+const REGULAR_404_HTML: &str = r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="color-scheme" content="light dark" />
+    <title>404 — Not Found</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090b'/%3E%3Cpath d='M10.5 21.5L21.5 10.5' stroke='%23fafafa' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <style>
+      :root {
+        --bg: #fafafa;
+        --fg: #09090b;
+        --muted: #71717a;
+        --border: #e4e4e7;
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #000000;
+          --fg: #ededed;
+          --muted: #a1a1aa;
+          --border: #27272a;
+        }
+      }
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; }
+      body {
+        background: var(--bg);
+        color: var(--fg);
+        font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      main {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 20px;
+        max-width: 560px;
+      }
+      .code {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+      }
+      .divider {
+        width: 1px;
+        height: 42px;
+        background: var(--border);
+        flex-shrink: 0;
+      }
+      .message h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 1.5;
+        color: var(--fg);
+      }
+      .message p {
+        margin: 2px 0 0;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      @media (max-width: 520px) {
+        main {
+          flex-direction: column;
+          text-align: center;
+          gap: 14px;
+        }
+        .divider {
+          width: 40px;
+          height: 1px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p class="code">404</p>
+      <span class="divider" aria-hidden="true"></span>
+      <div class="message">
+        <h1>This page could not be found.</h1>
+        <p>The requested resource does not exist at this address.</p>
+      </div>
+    </main>
+  </body>
+</html>
+"#;
+
+fn build_not_found_html_response(method: &Method, not_found_type: NotFoundType) -> Response {
+    let html = match not_found_type {
+        NotFoundType::InvalidShortUrl => INVALID_SHORT_URL_HTML,
+        NotFoundType::Regular404 | NotFoundType::BaseUrl => REGULAR_404_HTML,
+    };
+    let body = if *method == Method::HEAD { Body::empty() } else { Body::from(html) };
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 /// `GET /robots.txt`
 pub async fn robots_handler(State(state): State<AppState>) -> Result<Response, RestError> {
     let mut out = String::from(
@@ -548,7 +756,7 @@ async fn handle_not_found(
         let resolved = resolve_not_found_redirect_url(&tmpl, &authority, orig_uri.path());
         (build_redirect_http_response(state, &resolved), Some(resolved))
     } else {
-        ((StatusCode::NOT_FOUND, "404 Not Found").into_response(), None)
+        (build_not_found_html_response(method, not_found_type), None)
     };
 
     if state.config.tracking.track_orphan_visits {
